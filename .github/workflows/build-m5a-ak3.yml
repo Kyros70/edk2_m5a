@@ -45,6 +45,7 @@ jobs:
       - name: Build EDK2 firmware
         run: |
           mkdir -p workspace/Conf
+          cp tools/build_rule.txt tools/tools_def.txt workspace/Conf/
           ./build.sh --device x6528 --skip-rootfs-gen
 
       - name: Pack AnyKernel3 zip
