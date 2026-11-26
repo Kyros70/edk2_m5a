@@ -1,0 +1,209 @@
+name: Publish X6528 UEFI release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: false
+        default: x6528-latest
+      release_name:
+        description: Release name
+        required: false
+        default: X6528 UEFI boot image
+      prerelease:
+        description: Mark release as prerelease
+        type: boolean
+        required: false
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-x6528-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CLANG38_BIN: /usr/bin/
+  CROSS_COMPILE: llvm-
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install build and archive dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential python3 python3-pip \
+            uuid-dev libssl-dev device-tree-compiler \
+            clang lld llvm acpica-tools zip
+
+      - name: Validate stock boot image
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          p = Path("boot-x6528.img")
+          if not p.is_file():
+              raise SystemExit("error: boot-x6528.img must be uploaded to the repo root")
+          b = p.read_bytes()
+          if len(b) != 0x04000000:
+              raise SystemExit(f"error: unexpected stock image size 0x{len(b):x}")
+          if b[:8] != b"ANDROID!":
+              raise SystemExit("error: stock image has no Android boot magic")
+          version = struct.unpack_from("<I", b, 0x28)[0]
+          header_size = struct.unpack_from("<I", b, 0x14)[0]
+          if version != 4 or header_size != 0x630:
+              raise SystemExit(f"error: unexpected header version={version} size=0x{header_size:x}")
+          print(f"stock OK: {len(b):#x} bytes, header v{version}")
+          PY
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          NAME="${{ github.event.inputs.release_name }}"
+          PRERELEASE="${{ github.event.inputs.prerelease }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          if [ -z "$NAME" ]; then NAME="X6528 UEFI $TAG"; fi
+          if [ -z "$PRERELEASE" ]; then PRERELEASE="true"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare SimpleInit rootfs object
+        working-directory: GPLDrivers/Library/SimpleInit/build
+        run: |
+          clang -target aarch64-linux-gnu -c rootfs_data.S -o rootfs_data.o
+
+      - name: Build EDK2 firmware
+        run: ./build.sh --device x6528 --skip-rootfs-gen
+
+      - name: Pack boot image
+        run: |
+          python3 tools/pack_x6528_boot.py \
+            --stock boot-x6528.img \
+            --bootshim tools/BootShim/BootShim.bin \
+            --fd workspace/Build/x6528/RELEASE_CLANG38/FV/UMS9230_UEFI.fd \
+            --output boot-x6528-uefi.img
+
+      - name: Verify packed boot image
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          stock = Path("boot-x6528.img").read_bytes()
+          packed = Path("boot-x6528-uefi.img").read_bytes()
+          kernel_size = struct.unpack_from("<I", stock, 0x08)[0]
+          region_size = (kernel_size + 0xfff) & ~0xfff
+          region_end = 0x1000 + region_size
+          image_size = struct.unpack_from("<Q", packed, 0x1010)[0]
+
+          if len(packed) != len(stock):
+              raise SystemExit(f"error: output size 0x{len(packed):x} != stock 0x{len(stock):x}")
+          if packed[:0x1000] != stock[:0x1000]:
+              raise SystemExit("error: boot header changed")
+          if packed[region_end:] != stock[region_end:]:
+              raise SystemExit("error: ramdisk, DTB or AVB footer changed")
+          if packed[0x1038:0x103c] != b"ARMd":
+              raise SystemExit("error: BootShim ARM64 magic missing at kernel+0x38")
+          if packed[-0x40:-0x3c] != b"AVBf":
+              raise SystemExit("error: AVB footer missing")
+          if image_size != 0x586090:
+              raise SystemExit(f"error: unexpected packed image size 0x{image_size:x}")
+          print(f"packed OK: preserved {len(stock) - region_end:#x} trailing bytes")
+          PY
+
+      - name: Create release archives
+        run: |
+          zip -q -r x6528-source.zip . \
+            -x '.git/*' \
+            -x 'workspace/Build/*' \
+            -x 'workspace/uefi-x6528-kernel' \
+            -x 'boot-x6528-uefi.img' \
+            -x 'boot-x6528-uefi.zip' \
+            -x 'x6528-source.zip' \
+            -x '*.pyc' \
+            -x '*__pycache__*'
+          zip -q -j boot-x6528-uefi.zip boot-x6528-uefi.img
+
+      - name: Verify release archives and write checksums
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          image = Path("boot-x6528-uefi.img").read_bytes()
+          with ZipFile("x6528-source.zip") as z:
+              names = set(z.namelist())
+              if "boot-x6528.img" not in names:
+                  raise SystemExit("error: source archive has no stock boot image")
+              if "README.md" not in names:
+                  raise SystemExit("error: source archive has no README.md")
+              if any(n.startswith("workspace/Build/") for n in names):
+                  raise SystemExit("error: source archive contains build outputs")
+          with ZipFile("boot-x6528-uefi.zip") as z:
+              if z.read("boot-x6528-uefi.img") != image:
+                  raise SystemExit("error: image archive does not match packed image")
+          print("release archives OK")
+          PY
+          sha256sum boot-x6528-uefi.img boot-x6528-uefi.zip x6528-source.zip > SHA256SUMS
+          {
+            echo "Automated X6528 UEFI build from \`${GITHUB_SHA}\`."
+            echo
+            echo '```text'
+            cat SHA256SUMS
+            echo '```'
+          } > RELEASE_NOTES.md
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6528-release
+          path: |
+            boot-x6528-uefi.img
+            boot-x6528-uefi.zip
+            x6528-source.zip
+            SHA256SUMS
+            RELEASE_NOTES.md
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NAME: ${{ steps.meta.outputs.name }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              boot-x6528-uefi.img \
+              boot-x6528-uefi.zip \
+              x6528-source.zip \
+              SHA256SUMS \
+              --clobber
+          else
+            args=(--title "$NAME" --notes-file RELEASE_NOTES.md)
+            if [ "$PRERELEASE" = "true" ]; then args+=(--prerelease); fi
+            gh release create "$TAG" \
+              boot-x6528-uefi.img \
+              boot-x6528-uefi.zip \
+              x6528-source.zip \
+              SHA256SUMS \
+              "${args[@]}"
+          fi

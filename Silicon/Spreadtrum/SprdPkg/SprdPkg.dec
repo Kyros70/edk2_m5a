@@ -1,0 +1,155 @@
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001A
+  PACKAGE_NAME                   = SprdPkg
+  PACKAGE_GUID                   = e2b3780c-ed78-4c34-ad58-c66d806f7ec5
+  PACKAGE_VERSION                = 1.0
+
+[Includes]
+  Include
+  GPLDrivers/Include
+
+[LibraryClasses]
+  SprdDisplayPanelLib|Include/Library/SprdDisplayPanelLib.h
+
+[Guids]
+  gSprdTokenSpaceGuid             = { 0x882f8c2b, 0x9646, 0x435f, { 0x8d, 0xe5, 0xf2, 0x08, 0xff, 0x80, 0xc1, 0xbd } }
+
+  gSprdProdmodeInfoGuid           = { 0xd5f8d706, 0xd602, 0x4f39, { 0x96, 0x9d, 0xa0, 0x4f, 0xe2, 0xbb, 0x7f, 0x61 } }
+  gEfiEmmcUserPartitionGuid       = { 0xb615f1f5, 0x5088, 0x43cd, { 0x80, 0x9c, 0xa1, 0x6e, 0x52, 0x48, 0x7d, 0x00 } }
+  gEfiUfsLU0Guid                  = { 0x860845c1, 0xbe09, 0x4355, { 0x8b, 0xc1, 0x30, 0xd6, 0x4f, 0xf8, 0xe6, 0x3a } }
+  gEfiUfsLU1Guid                  = { 0x8d90d477, 0x39a3, 0x4a38, { 0xab, 0x9e, 0x58, 0x6f, 0xf6, 0x9e, 0xd0, 0x51 } }
+  gEfiUfsLU2Guid                  = { 0xedf85868, 0x87ec, 0x4f77, { 0x9c, 0xda, 0x5f, 0x10, 0xdf, 0x2f, 0xe6, 0x01 } }
+  gEfiUfsLU3Guid                  = { 0x1ae69024, 0x8aeb, 0x4df8, { 0xbc, 0x98, 0x00, 0x32, 0xdb, 0xdf, 0x50, 0x24 } }
+  gEfiUfsLU4Guid                  = { 0xd33f1985, 0xf107, 0x4a85, { 0xbe, 0x38, 0x68, 0xdc, 0x7a, 0xd3, 0x2c, 0xea } }
+  gEfiUfsLU5Guid                  = { 0x4ba1d05f, 0x088e, 0x483f, { 0xa9, 0x7e, 0xb1, 0x9b, 0x9c, 0xcf, 0x59, 0xb0 } }
+  gEfiUfsLU6Guid                  = { 0x4acf98f6, 0x26fa, 0x44d2, { 0x81, 0x32, 0x28, 0x2f, 0x2d, 0x19, 0xa4, 0xc5 } }
+  gEfiUfsLU7Guid                  = { 0x8598155f, 0x34de, 0x415c, { 0x8b, 0x55, 0x84, 0x3e, 0x33, 0x22, 0xd3, 0x6f } }
+  # Display
+  gSprdDisplayReadyProtocolGuid = { 0x6EDC0361, 0xF1E9, 0x5EB1, { 0x63, 0xD3, 0xA5, 0x21, 0x79, 0x4F, 0x57, 0x3F } }
+
+
+[Protocols]
+  gEfiMemCardInfoProtocolGuid       = { 0x85c1f7d2, 0xbce6, 0x4f31, { 0x8f, 0x4d, 0xd3, 0x7e, 0x03, 0xd0, 0x5e, 0xaa } }
+  gSynapticsTouchDeviceProtocolGuid = { 0xf6ba192f, 0x9ee4, 0x4e3b, { 0xb1, 0x7a, 0xda, 0x75, 0x40, 0x3f, 0xa5, 0xa7 } }
+  gSprdTlmmProtocolGuid             = { 0xad9aec18, 0x7bf0, 0x4809, { 0x9e, 0x96, 0x30, 0x12, 0x30, 0x9f, 0x3d, 0xf7 } }
+  gSprdTlmmRTProtocolGuid           = { 0xcc3f4da6, 0xa51e, 0x4fb7, { 0x98, 0xd1, 0xa0, 0x6e, 0xb8, 0x5d, 0x8e, 0x1e } }
+  gSprdPmicVregProtocolGuid         = { 0x22d38d3d, 0xe8b6, 0x4f8f, { 0x9c, 0x26, 0xbc, 0xeb, 0x07, 0xd6, 0xcb, 0x68 } }
+  gSprdSMEMProtocolGuid             = { 0xf4e5c7d0, 0xd239, 0x47cb, { 0xaa, 0xcd, 0x7f, 0x66, 0xef, 0x76, 0x32, 0x38 } }
+  # SCM
+  gSprdScmProtocolGuid              = { 0x77ed108d, 0x8524, 0x4b8b, { 0x9d, 0x2e, 0x34, 0x98, 0x7a, 0xec, 0xb9, 0xc1 } }
+  # ChipInfo
+  gEfiChipInfoProtocolGuid          = { 0xb0760469, 0x970c, 0x487a, { 0xa4, 0xb5, 0x28, 0xdb, 0x7b, 0x45, 0xce, 0xf1 } }
+  # PlatformInfo
+  gEfiPlatformInfoProtocolGuid      = { 0x157a5c45, 0x21b2, 0x43c5, { 0xba, 0x7c, 0x82, 0x2f, 0xee, 0x5f, 0xe5, 0x99 } }
+  # Clock
+  gEfiClockProtocolGuid             = { 0x241afae6, 0x885f, 0x4f6c, { 0xa7, 0xea, 0xc2, 0x8e, 0xab, 0x79, 0xc3, 0xe5 } }
+  # Gpio
+  gSprdGpioProtocolGuid             = { 0x5d7d4c0a, 0x4f6d, 0x42d1, { 0xa7, 0x5c, 0x90, 0x1f, 0x11, 0x73, 0x22, 0x91 } }
+  # Display
+  gSprdDisplayReadyProtocolGuid = { 0x6EDC0361, 0xF1E9, 0x5EB1, { 0x63, 0xD3, 0xA5, 0x21, 0x79, 0x4F, 0x57, 0x3F } }
+  # USB
+  gSprdUsbEemProtocolGuid        = { 0x0e8e2a0c, 0x86f2, 0x4bd2, { 0x8c, 0x3d, 0x81, 0x15, 0x9b, 0x13, 0x8b, 0x5a } }
+    gSprdAonI2cProtocolGuid        = { 0x5c48a887, 0x79c4, 0x4c73, { 0xa4, 0x58, 0x7e, 0xaf, 0x7d, 0x13, 0x22, 0xd0 } }
+    gSprdI2cBusProtocolGuid        = { 0xe906f555, 0x3863, 0x4e34, { 0x9d, 0x7c, 0x16, 0x8c, 0x44, 0xf3, 0xac, 0x32 } }
+    gSprdPmicProtocolGuid          = { 0x6aa1859a, 0x0783, 0x4952, { 0xa9, 0xf9, 0x5e, 0x24, 0x2c, 0x99, 0xd1, 0x0f } }
+  gSprdUsbInitProtocolGuid       = { 0x889a1a07, 0xa8c4, 0x4f65, { 0xb9, 0x4b, 0x62, 0xf2, 0x5b, 0x1a, 0x9e, 0x11 } }
+  gSprdUsbDeviceControllerProtocolGuid = { 0x62f9e1b6, 0x1e80, 0x4aa9, {0x9e, 0x46, 0xf0, 0x5b, 0x7e, 0x2a, 0x38, 0x71 } }
+
+[PcdsFixedAtBuild.common]
+  # Memory allocation
+  gSprdTokenSpaceGuid.PcdUefiMemPoolBase|0|UINT64|0x00000a106
+  gSprdTokenSpaceGuid.PcdUefiMemPoolSize|0|UINT32|0x00000a107
+
+  # Simple FrameBuffer
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferAddress|0x00400000|UINT32|0x0000a400
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferWidth|1080|UINT32|0x0000a401
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferHeight|2160|UINT32|0x0000a402
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferPixelBpp|16|UINT32|0x0000a403
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferVisibleWidth|1080|UINT32|0x0000a404
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|2160|UINT32|0x0000a405
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferDelay|1|UINT32|0x0000a406
+  gSprdTokenSpaceGuid.PcdReconfigureDisplay|FALSE|BOOLEAN|0x0000a407
+																 
+  # Touch Screen
+  gSprdTokenSpaceGuid.PcdTouchCtlrAddress|0|UINT16|0x0000a501
+  gSprdTokenSpaceGuid.PcdTouchCtlrResetPin|0|UINT32|0x0000a502
+  gSprdTokenSpaceGuid.PcdTouchCtlrVregPin|0|UINT32|0x0000a503
+  gSprdTokenSpaceGuid.PcdTouchCtlrIntPin|0|UINT32|0x0000a504
+  gSprdTokenSpaceGuid.PcdTouchCtlrI2cDevice|0|UINT32|0x0000a505
+  gSprdTokenSpaceGuid.PcdTouchMinX|0|UINT32|0x0000a506
+  gSprdTokenSpaceGuid.PcdTouchMaxX|0|UINT32|0x0000a507
+  gSprdTokenSpaceGuid.PcdTouchInvertedX|FALSE|BOOLEAN|0x0000a508
+  gSprdTokenSpaceGuid.PcdTouchMinY|0|UINT32|0x0000a509
+  gSprdTokenSpaceGuid.PcdTouchMaxY|0|UINT32|0x0000a50a
+  gSprdTokenSpaceGuid.PcdTouchInvertedY|FALSE|BOOLEAN|0x0000a50b
+  gSprdTokenSpaceGuid.PcdTouchCtlrVddPin|0|UINT32|0x0000a50c
+  gSprdTokenSpaceGuid.PcdTouchCtlrVddIoPin|0|UINT32|0x0000a50d
+  gSprdTokenSpaceGuid.PcdTouchCtlrVddPinActiveLow|FALSE|BOOLEAN|0x0000a50e
+
+  # RTC information
+  gSprdTokenSpaceGuid.PcdBootShimInfo1|0xb0000000|UINT64|0x00000a601
+
+  # Hall sensor gpio settings
+  gSprdTokenSpaceGuid.PcdHallSensorPin|0|UINT32|0x00000a602
+  gSprdTokenSpaceGuid.PcdHallSensorActiveLow|TRUE|BOOLEAN|0x00000a603
+  gSprdTokenSpaceGuid.PcdLinuxUtilsCheckHallOnly|FALSE|BOOLEAN|0x00000a604
+
+  # Debug UART settings
+  gSprdTokenSpaceGuid.PcdDebugUartPortBase|0xa84000|UINT64|0x00000a701
+
+  # Sprd Boot Init
+  gSprdTokenSpaceGuid.PcdChargerMode|TRUE|BOOLEAN|0x00001001
+  gSprdTokenSpaceGuid.PcdSprdUsbOtgEnable|FALSE|BOOLEAN|0x00001005
+  gSprdTokenSpaceGuid.PcdSprdKdNetDebug|FALSE|BOOLEAN|0x00001006
+
+  # USB Mass Storage
+  gSprdTokenSpaceGuid.UsbMassStorage|FALSE|BOOLEAN|0x0000b000
+
+  # Display
+  gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|FALSE|BOOLEAN|0x00000001
+
+  ## Indicates whether to skip screen initialization (e.g., for fastboot(D)/recovery).
+  gSprdTokenSpaceGuid.PcdSkipScreenInit|FALSE|BOOLEAN|0x00001002
+
+  ## Indicates whether to skip recovery mode boot.
+  gSprdTokenSpaceGuid.PcdSkipRecoveryMode|FALSE|BOOLEAN|0x00001003
+
+  ## Indicates whether to skip fastbootd mode boot.
+  gSprdTokenSpaceGuid.PcdSkipFastbootDMode|FALSE|BOOLEAN|0x00001004
+
+  gSprdTokenSpaceGuid.PcdLowRamSupport|FALSE|BOOLEAN|0x00010001
+
+  # Display
+  gSprdTokenSpaceGuid.PcdDisplayCmdMode|FALSE|BOOLEAN|0x0000a410
+  gSprdTokenSpaceGuid.PcdDpuBaseAddress|0x20300000|UINT32|0x0000a411
+  gSprdTokenSpaceGuid.PcdDpuCtrlReg|0x0004|UINT32|0x0000a412
+  gSprdTokenSpaceGuid.PcdDpuIntClrReg|0x01E4|UINT32|0x0000a413
+  gSprdTokenSpaceGuid.PcdDpuIntStsReg|0x01E8|UINT32|0x0000a414
+  gSprdTokenSpaceGuid.PcdDpuIntDoneBit|0x01|UINT32|0x0000a415
+  gSprdTokenSpaceGuid.PcdDisplayHFlip|FALSE|BOOLEAN|0x0000a416
+  gSprdTokenSpaceGuid.PcdDsiBaseAddress|0x20400000|UINT32|0x0000a417
+  gSprdTokenSpaceGuid.PcdDpuDpiCtrlReg|0x01F0|UINT32|0x0000a41a
+  gSprdTokenSpaceGuid.PcdDpuDpiCtrlTeEnableBit|0x0100|UINT32|0x0000a41b
+  gSprdTokenSpaceGuid.PcdDpuDpiCtrlTeExternalBit|0x0400|UINT32|0x0000a41c
+  gSprdTokenSpaceGuid.PcdDpuDpiCtrlTePolarityBit|0x0200|UINT32|0x0000a41d
+  gSprdTokenSpaceGuid.PcdDpuIntTeBit|0x02|UINT32|0x0000a41e
+  gSprdTokenSpaceGuid.PcdDpuIntEnReg|0x01E0|UINT32|0x0000a41f
+  gSprdTokenSpaceGuid.PcdDpuInterruptSource|0|UINT32|0x0000a420
+  gSprdTokenSpaceGuid.PcdApAhbBaseAddress|0x20100000|UINT32|0x0000a421
+  gSprdTokenSpaceGuid.PcdApClkBaseAddress|0x20200000|UINT32|0x0000a422
+  gSprdTokenSpaceGuid.PcdPmuApbBaseAddress|0x327E0000|UINT32|0x0000a423
+  gSprdTokenSpaceGuid.PcdMipiPixelClock|15360000|UINT32|0x0000a424
+  gSprdTokenSpaceGuid.PcdDsiPhyBitClock|500000|UINT32|0x0000a425
+  gSprdTokenSpaceGuid.PcdDsiEscapeClock|20000|UINT32|0x0000a426
+  gSprdTokenSpaceGuid.PcdDsiLaneCount|4|UINT8|0x0000a427
+  gSprdTokenSpaceGuid.PcdApGpioBaseAddress|0x32070000|UINT32|0x0000a428
+  gSprdTokenSpaceGuid.PcdPanelResetGpio|0|UINT32|0x0000a429
+  gSprdTokenSpaceGuid.PcdDisplayHSync|0|UINT32|0x0000a42a
+  gSprdTokenSpaceGuid.PcdDisplayHBackPorch|0|UINT32|0x0000a42b
+  gSprdTokenSpaceGuid.PcdDisplayHFrontPorch|0|UINT32|0x0000a42c
+  gSprdTokenSpaceGuid.PcdDisplayVSync|0|UINT32|0x0000a42d
+  gSprdTokenSpaceGuid.PcdDisplayVBackPorch|0|UINT32|0x0000a42e
+  gSprdTokenSpaceGuid.PcdDisplayVFrontPorch|0|UINT32|0x0000a42f
+  gSprdTokenSpaceGuid.PcdDisplaySwitchToVideoMode|FALSE|BOOLEAN|0x0000a430
+  gSprdTokenSpaceGuid.PcdDpuCfg0Reg|0x0008|UINT32|0x0000a431
+  gSprdTokenSpaceGuid.PcdDisplayVideoModeType|2|UINT8|0x0000a432

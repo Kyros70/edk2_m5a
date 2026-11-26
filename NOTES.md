@@ -1,6 +1,6 @@
 # edk2_m5a — UEFI bring-up notes for FreeYond M5A (UMS9230)
 
-Base: https://github.com/SPEEDFIRE7/edk2_X6528 (Infinix Hot 40i X6528 port of edk2-sprd). Upstream tree not mirrored here.
+Base: https://github.com/SPEEDFIRE7/edk2_X6528 (Infinix Hot 40i X6528 port of edk2-sprd), full tree included, with the M5A memory map applied.
 
 ## Symptom (photo of M5A screen)
 - `PREPI CHK 137 DecompressFirstFv Out of Resources` (Pi.c)
@@ -28,7 +28,18 @@ Base: https://github.com/SPEEDFIRE7/edk2_X6528 (Infinix Hot 40i X6528 port of ed
 - Image header: text_offset 0x80800000, image_size 0x586090
 - FV (_FVH) at kernel+0x90, FvLength 0x586000, last used byte ~5785127
 
+## Smoking gun (prebuilt boot-x6528-uefi-checkpoint.img)
+- SEC code of the prebuilt has UefiMemorySize 0x123F000 (~19 MB); memory map table entry "DXE Heap" is the same.
+- FvMain compressed with LZMA decompresses to 0x1A48F08 (~27.4 MB) -> AllocatePages returns NULL -> Out of Resources.
+- The checkpoint is older than repo HEAD (HEAD: pool 0x032F0000, FDT/Initrd at 0x90xxxxxx); rebuild from HEAD.
+
+## Done in this repo
+- Silicon/Spreadtrum/ums9230/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c replaced with the FreeYond M5A (1H10 board, 8 GiB) map: base DT reserved-memory + 02_UMS9230_1H10 dtbo carve-outs, RAM above 4 GiB under Mem8G. Checked: 65 entries, ascending, no overlaps, 4K aligned, syntax-checked with clang.
+- VarStore/RebootEscrow/FDT/Initrd stay at 0x90000000+ (inside iq-mem, PCDs unchanged).
+
 ## TODO
-- Read uncompressed size from the compressed FV section (scripts/ is WIP; FFS scan not conclusive yet)
-- Rebuild PlatformMemoryMapLib for M5A (8 GB DDR, M5A reserved-memory)
-- Check 16 vs 24 bpp framebuffer
+- Rebuild from this tree (needs rootfs_data.S from the SimpleInit generator; not in the repo)
+- Confirm which FDT PrePi/MemoryPeim reads for the Mem8G selection (embedded dtb vs bootloader dtb)
+- M5A dtb from kyros70/android_kernel_ums9230 instead of x6528.dtb
+- 16 vs 24 bpp framebuffer (cmdline logo_bpix=24)
+- PcdSystemMemorySize is still 0xBDFA0000 (X6528)

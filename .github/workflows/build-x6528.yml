@@ -1,0 +1,94 @@
+name: Build X6528 UEFI boot image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+env:
+  CLANG38_BIN: /usr/bin/
+  CROSS_COMPILE: llvm-
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential python3 python3-pip \
+            uuid-dev libssl-dev device-tree-compiler \
+            clang lld llvm acpica-tools
+
+      - name: Validate stock boot image
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          p = Path("boot-x6528.img")
+          if not p.is_file():
+              raise SystemExit("error: boot-x6528.img must be uploaded to the repo root")
+          b = p.read_bytes()
+          if len(b) != 0x04000000:
+              raise SystemExit(f"error: unexpected stock image size 0x{len(b):x}")
+          if b[:8] != b"ANDROID!":
+              raise SystemExit("error: stock image has no Android boot magic")
+          version = struct.unpack_from("<I", b, 0x28)[0]
+          header_size = struct.unpack_from("<I", b, 0x14)[0]
+          if version != 4 or header_size != 0x630:
+              raise SystemExit(f"error: unexpected header version={version} size=0x{header_size:x}")
+          print(f"stock OK: {len(b):#x} bytes, header v{version}")
+          PY
+
+      - name: Prepare SimpleInit rootfs object
+        working-directory: GPLDrivers/Library/SimpleInit/build
+        run: |
+          clang -target aarch64-linux-gnu -c rootfs_data.S -o rootfs_data.o
+
+      - name: Build EDK2 firmware
+        run: ./build.sh --device x6528 --skip-rootfs-gen
+
+      - name: Pack boot image
+        run: |
+          python3 tools/pack_x6528_boot.py \
+            --stock boot-x6528.img \
+            --bootshim tools/BootShim/BootShim.bin \
+            --fd workspace/Build/x6528/RELEASE_CLANG38/FV/UMS9230_UEFI.fd \
+            --output boot-x6528-uefi.img
+
+      - name: Verify packed boot image
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          stock = Path("boot-x6528.img").read_bytes()
+          packed = Path("boot-x6528-uefi.img").read_bytes()
+          kernel_size = struct.unpack_from("<I", stock, 0x08)[0]
+          region_size = (kernel_size + 0xfff) & ~0xfff
+          region_end = 0x1000 + region_size
+
+          if len(packed) != len(stock):
+              raise SystemExit(f"error: output size 0x{len(packed):x} != stock 0x{len(stock):x}")
+          if packed[:0x1000] != stock[:0x1000]:
+              raise SystemExit("error: boot header changed")
+          if packed[region_end:] != stock[region_end:]:
+              raise SystemExit("error: ramdisk, DTB or AVB footer changed")
+          if packed[0x1038:0x103c] != b"ARMd":
+              raise SystemExit("error: BootShim ARM64 magic missing at kernel+0x38")
+          print(f"packed OK: preserved {len(stock) - region_end:#x} trailing bytes")
+          PY
+
+      - name: Upload boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-x6528-uefi
+          path: boot-x6528-uefi.img
+          if-no-files-found: error
