@@ -173,6 +173,48 @@ BaseName (
 
 #endif
 
+STATIC
+VOID
+RawHexLine (
+  IN CONST CHAR8  *Tag,
+  IN UINT64       Value
+  )
+{
+  CHAR8  B[48];
+  UINTN  I;
+  INTN   Shift;
+
+  I = 0;
+  while ((*Tag != 0) && (I < 16)) {
+    B[I++] = *Tag++;
+  }
+
+  for (Shift = 60; Shift >= 0; Shift -= 4) {
+    B[I++] = "0123456789ABCDEF"[(Value >> Shift) & 0xF];
+  }
+
+  B[I++] = '\n';
+  SerialPortWrite ((UINT8 *)B, I);
+}
+
+STATIC
+VOID
+RawDump (
+  IN EFI_EXCEPTION_TYPE  ExceptionType,
+  IN EFI_SYSTEM_CONTEXT  SystemContext
+  )
+{
+  RawHexLine ("\nEXC T=", (UINT64)ExceptionType);
+  RawHexLine ("ELR=", SystemContext.SystemContextAArch64->ELR);
+  RawHexLine ("ESR=", SystemContext.SystemContextAArch64->ESR);
+  RawHexLine ("FAR=", SystemContext.SystemContextAArch64->FAR);
+  RawHexLine ("LR =", SystemContext.SystemContextAArch64->LR);
+  RawHexLine ("SP =", SystemContext.SystemContextAArch64->SP);
+  RawHexLine ("SPSR=", SystemContext.SystemContextAArch64->SPSR);
+  RawHexLine ("X0 =", SystemContext.SystemContextAArch64->X0);
+  RawHexLine ("X1 =", SystemContext.SystemContextAArch64->X1);
+}
+
 /**
   This is the default action to take on an unexpected exception
 
@@ -191,6 +233,8 @@ DefaultExceptionHandler (
   CHAR8  Buffer[100];
   UINTN  CharCount;
   INT32  Offset;
+
+  RawDump (ExceptionType, SystemContext);
 
   if (mRecursiveException) {
     STATIC CHAR8 CONST  Message[] = "\nRecursive exception occurred while dumping the CPU state\n";
