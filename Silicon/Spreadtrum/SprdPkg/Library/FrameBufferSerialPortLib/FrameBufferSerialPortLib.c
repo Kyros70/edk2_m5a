@@ -9,6 +9,36 @@
 #include <Resources/FbColor.h>
 #include <Resources/font5x12.h>
 
+// Cursor shared by every module copy of this library (PrePi, DxeCore, CpuDxe...).
+// Lives in the unused part of the lk logo buffer; ignored when stale (new boot).
+#define FB_SHARED_MAGIC   0x31434246U
+#define FB_SHARED_OFFSET  0x600000U
+#define FB_SHARED_WINDOW_S 30
+
+typedef struct {
+  UINT32 Magic;
+  INT32  X;
+  INT32  Y;
+  UINT32 Pad;
+  UINT64 LastTick;
+} FB_SHARED_STATE;
+
+void FbConPutCharInternal(char c, int type, unsigned scale_factor);
+
+STATIC UINT64 FbReadTick(VOID)
+{
+  UINT64 V;
+  __asm__ volatile("mrs %0, cntvct_el0" : "=r"(V));
+  return V;
+}
+
+STATIC UINT64 FbReadFreq(VOID)
+{
+  UINT64 V;
+  __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(V));
+  return V;
+}
+
 #include "Library/FrameBufferSerialPortLib.h"
 #include <Library/IoLib.h>
 #include <Library/TimerLib.h>
@@ -132,7 +162,7 @@ void FbConReset(void)
   m_Color.Background = FbConColor(RGB565_BLACK, BGRA8888_BLACK);
 }
 
-void FbConPutCharWithFactor(char c, int type, unsigned scale_factor)
+void FbConPutCharInternal(char c, int type, unsigned scale_factor)
 {
   char   *Pixels;
   BOOLEAN intstate = FALSE;
@@ -316,6 +346,26 @@ void FbConFlush(void)
     MmioOr32(DpuBase + FixedPcdGet32(PcdDpuCtrlReg), BIT0);
     MicroSecondDelay(1000);
   }
+}
+
+void FbConPutCharWithFactor(char c, int type, unsigned scale_factor)
+{
+  FB_SHARED_STATE *S   = (FB_SHARED_STATE *)((UINTN)FixedPcdGet32(PcdMipiFrameBufferAddress) + FB_SHARED_OFFSET);
+  UINT64           Now = FbReadTick();
+  UINT64           Frq = FbReadFreq();
+
+  if (S->Magic == FB_SHARED_MAGIC && Now >= S->LastTick &&
+      (Now - S->LastTick) < Frq * FB_SHARED_WINDOW_S) {
+    m_Position.x = S->X;
+    m_Position.y = S->Y;
+  }
+
+  FbConPutCharInternal(c, type, scale_factor);
+
+  S->X        = m_Position.x;
+  S->Y        = m_Position.y;
+  S->LastTick = FbReadTick();
+  S->Magic    = FB_SHARED_MAGIC;
 }
 
 UINTN
