@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p workspace/Conf
           cp tools/build_rule.txt tools/tools_def.txt workspace/Conf/
+          sed -i 's/\${SOC_PLATFORM}_UEFI\.fd/${CHIP_VERSION}_UEFI.fd/g' Silicon/platform.sh.inc
           ./build.sh --device x6528 --skip-rootfs-gen
 
       - name: Pack AnyKernel3 zip
