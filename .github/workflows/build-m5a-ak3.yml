@@ -10,6 +10,8 @@ env:
 jobs:
   build:
     runs-on: namespace-profile-kyros
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -64,11 +66,14 @@ jobs:
           mkdir -p AnyKernel3/ramdisk AnyKernel3/patch AnyKernel3/modules/system/lib/modules
           (cd AnyKernel3 && zip -r9 ../UEFI-M5A-AK3.zip . -x '.git*')
 
-      - name: Upload
-        uses: actions/upload-artifact@v4
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
         with:
-          name: UEFI-M5A-AK3
-          path: |
+          tag_name: uefi-m5a-${{ github.run_number }}
+          name: M5A UEFI build #${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
             UEFI-M5A-AK3.zip
             Image
-          if-no-files-found: error
