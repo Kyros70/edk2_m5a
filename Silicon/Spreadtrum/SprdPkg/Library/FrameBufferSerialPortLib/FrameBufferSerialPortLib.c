@@ -176,7 +176,7 @@ paint:
 
   m_Position.x++;
 
-  if (m_Position.x >= (int)(m_MaxPosition.x / scale_factor))
+  if (m_Position.x >= (int)((gWidth / (FONT_WIDTH + 1)) / scale_factor))
     goto newline;
 
   if (intstate)
@@ -187,7 +187,7 @@ newline:
   MicroSecondDelay(delay);
   m_Position.y += scale_factor;
   m_Position.x = 0;
-  if (m_Position.y >= m_MaxPosition.y - scale_factor) {
+  if (m_Position.y >= ((gHeight - 1) / FONT_HEIGHT) - scale_factor) {
     ResetFb();
     FbConFlush();
     m_Position.y = 0;
