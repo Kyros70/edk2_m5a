@@ -1,0 +1,63 @@
+name: Build M5A UEFI (AnyKernel3 zip)
+
+on:
+  workflow_dispatch:
+
+env:
+  CLANG38_BIN: /usr/bin/
+  CROSS_COMPILE: llvm-
+
+jobs:
+  build:
+    runs-on: namespace-profile-kyros
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential python3 python3-pip \
+            uuid-dev libssl-dev device-tree-compiler \
+            clang lld llvm acpica-tools gettext zip
+
+      - name: Generate SimpleInit rootfs object
+        working-directory: GPLDrivers/Library/SimpleInit
+        run: |
+          mkdir -p build root/usr/share/locale
+          for po in po/*.po; do
+            [ -f "$po" ] || continue
+            n="$(basename "$po" .po)"
+            mkdir -p "root/usr/share/locale/$n/LC_MESSAGES"
+            msgfmt -o "root/usr/share/locale/$n/LC_MESSAGES/simple-init.mo" "$po"
+          done
+          NOBUILD=1 bash scripts/gen-rootfs-source.sh "$PWD" "$PWD/build"
+          cd build
+          llvm-objcopy -I binary -O elf64-littleaarch64 -B aarch64 rootfs.bin rootfs_data.o
+
+      - name: Build EDK2 firmware
+        run: ./build.sh --device x6528 --skip-rootfs-gen
+
+      - name: Pack AnyKernel3 zip
+        run: |
+          FD="$(find workspace/Build -name UMS9230_UEFI.fd | head -n1)"
+          test -f "$FD"
+          test -f tools/BootShim/BootShim.bin
+          cat tools/BootShim/BootShim.bin "$FD" > Image
+          python3 - <<'PY'
+          b = open("Image", "rb").read()
+          assert b[0x38:0x3c] == b"ARMd", "ARM64 magic missing at 0x38"
+          print(f"payload OK: {len(b):#x} bytes")
+          PY
+          cp Image AnyKernel3/Image
+          (cd AnyKernel3 && zip -r9 ../UEFI-M5A-AK3.zip . -x '.git*')
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: UEFI-M5A-AK3
+          path: |
+            UEFI-M5A-AK3.zip
+            Image
+          if-no-files-found: error
