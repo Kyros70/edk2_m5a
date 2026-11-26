@@ -63,7 +63,7 @@
  #
   gSprdTokenSpaceGuid.PcdDebugUartPortBase|0x200b0000
 
-  gSprdTokenSpaceGuid.PcdMipiFrameBufferPixelBpp|16
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferPixelBpp|32
 
 [LibraryClasses.common]
   # Ported from SurfaceDuoPkg
