@@ -280,12 +280,14 @@ DxeMain (
   //
   // Initialize Debug Agent to support source level debug in DXE phase
   //
+  DEBUG ((DEBUG_ERROR, "DXE0 main\n"));
   InitializeDebugAgent (DEBUG_AGENT_INIT_DXE_CORE, HobStart, NULL);
 
   //
   // Initialize Memory Services
   //
   CoreInitializeMemoryServices (&HobStart, &MemoryBaseAddress, &MemoryLength);
+  DEBUG ((DEBUG_ERROR, "DXE1 mem\n"));
 
   MemoryProfileInit (HobStart);
 
@@ -305,6 +307,7 @@ DxeMain (
   // Start the Image Services.
   //
   Status = CoreInitializeImageServices (HobStart);
+  DEBUG ((DEBUG_ERROR, "DXE2 img\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
 
@@ -312,6 +315,7 @@ DxeMain (
   // Initialize the Global Coherency Domain Services
   //
   Status = CoreInitializeGcdServices (&HobStart, MemoryBaseAddress, MemoryLength);
+  DEBUG ((DEBUG_ERROR, "DXE3 gcd\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
 
@@ -466,6 +470,7 @@ DxeMain (
   //
   // Initialize the Event Services
   //
+  DEBUG ((DEBUG_ERROR, "DXE4 event\n"));
   Status = CoreInitializeEventServices ();
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
@@ -553,6 +558,7 @@ DxeMain (
   //
   // Invoke the DXE Dispatcher
   //
+  DEBUG ((DEBUG_ERROR, "DXE5 dispatch\n"));
   CoreDispatcher ();
 
   //
