@@ -204,7 +204,26 @@ RawDump (
   IN EFI_SYSTEM_CONTEXT  SystemContext
   )
 {
-  RawHexLine ("\nEXC T=", (UINT64)ExceptionType);
+  volatile UINT64  *Cnt;
+  UINT64           Now;
+  UINT64           Frq;
+
+  Cnt = (volatile UINT64 *)0x9E600100ULL;
+  __asm__ volatile ("mrs %0, cntvct_el0" : "=r" (Now));
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (Frq));
+  if ((Now < Cnt[0]) || ((Now - Cnt[0]) > (Frq * 30))) {
+    Cnt[1] = 0;
+  }
+
+  Cnt[0] = Now;
+  Cnt[1]++;
+  RawHexLine ("\nEXC N=", Cnt[1]);
+  if (Cnt[1] > 3) {
+    for ( ; ; ) {
+    }
+  }
+
+  RawHexLine ("EXC T=", (UINT64)ExceptionType);
   RawHexLine ("ELR=", SystemContext.SystemContextAArch64->ELR);
   RawHexLine ("ESR=", SystemContext.SystemContextAArch64->ESR);
   RawHexLine ("FAR=", SystemContext.SystemContextAArch64->FAR);
@@ -240,7 +259,7 @@ DefaultExceptionHandler (
     STATIC CHAR8 CONST  Message[] = "\nRecursive exception occurred while dumping the CPU state\n";
 
     SerialPortWrite ((UINT8 *)Message, sizeof Message - 1);
-    if (gST->ConOut != NULL) {
+    if ((gST != NULL) && ((UINTN)gST >= 0x80000000UL) && ((UINTN)gST < 0x100000000UL) && (gST->ConOut != NULL)) {
       AsciiPrint (Message);
     }
 
@@ -251,7 +270,7 @@ DefaultExceptionHandler (
 
   CharCount = AsciiSPrint (Buffer, sizeof (Buffer), "\n\n%a Exception at 0x%016lx\n", gExceptionTypeString[ExceptionType], SystemContext.SystemContextAArch64->ELR);
   SerialPortWrite ((UINT8 *)Buffer, CharCount);
-  if (gST->ConOut != NULL) {
+  if ((gST != NULL) && ((UINTN)gST >= 0x80000000UL) && ((UINTN)gST < 0x100000000UL) && (gST->ConOut != NULL)) {
     AsciiPrint (Buffer);
   }
 
