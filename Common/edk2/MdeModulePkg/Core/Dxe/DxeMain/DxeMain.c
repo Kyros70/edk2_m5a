@@ -308,13 +308,15 @@ DxeMain (
   //
   FbMark (3, 0x0000FF00);
   DEBUG ((DEBUG_ERROR, "DXE0 main\n"));
+  FbMark (4, 0x00FF00FF);
   InitializeDebugAgent (DEBUG_AGENT_INIT_DXE_CORE, HobStart, NULL);
+  FbMark (5, 0x00FF0000);
 
   //
   // Initialize Memory Services
   //
   CoreInitializeMemoryServices (&HobStart, &MemoryBaseAddress, &MemoryLength);
-  FbMark (4, 0x00FF00FF);
+  FbMark (6, 0x00FF00FF);
   DEBUG ((DEBUG_ERROR, "DXE1 mem\n"));
 
   MemoryProfileInit (HobStart);
@@ -335,7 +337,7 @@ DxeMain (
   // Start the Image Services.
   //
   Status = CoreInitializeImageServices (HobStart);
-  FbMark (5, 0x00FF0000);
+  FbMark (7, 0x00FF0000);
   DEBUG ((DEBUG_ERROR, "DXE2 img\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
@@ -344,7 +346,7 @@ DxeMain (
   // Initialize the Global Coherency Domain Services
   //
   Status = CoreInitializeGcdServices (&HobStart, MemoryBaseAddress, MemoryLength);
-  FbMark (6, 0x000000FF);
+  FbMark (8, 0x000000FF);
   DEBUG ((DEBUG_ERROR, "DXE3 gcd\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
@@ -500,7 +502,7 @@ DxeMain (
   //
   // Initialize the Event Services
   //
-  FbMark (7, 0x00FF8000);
+  FbMark (9, 0x00FF8000);
   DEBUG ((DEBUG_ERROR, "DXE4 event\n"));
   Status = CoreInitializeEventServices ();
   DXE_STATUS_CHECKPOINT (Status);
@@ -589,7 +591,7 @@ DxeMain (
   //
   // Invoke the DXE Dispatcher
   //
-  FbMark (8, 0x00FFFFFF);
+  FbMark (10, 0x00FFFFFF);
   DEBUG ((DEBUG_ERROR, "DXE5 dispatch\n"));
   CoreDispatcher ();
 
