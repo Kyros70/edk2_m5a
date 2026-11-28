@@ -66,6 +66,11 @@ jobs:
           mkdir -p AnyKernel3/ramdisk AnyKernel3/patch AnyKernel3/modules/system/lib/modules
           (cd AnyKernel3 && zip -r9 ../UEFI-M5A-AK3.zip . -x '.git*')
 
+      - name: Collect DxeCore symbols
+        run: |
+          DLL="$(find workspace/Build -name DxeCore.dll | head -n1)"
+          if [ -n "$DLL" ]; then llvm-nm -n "$DLL" > DxeCore.syms; else : > DxeCore.syms; fi
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -77,3 +82,4 @@ jobs:
           files: |
             UEFI-M5A-AK3.zip
             Image
+            DxeCore.syms

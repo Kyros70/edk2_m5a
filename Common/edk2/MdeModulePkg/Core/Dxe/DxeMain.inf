@@ -27,6 +27,7 @@
 
 [Sources]
   DxeMain.h
+  FbTrace.c
   SectionExtraction/CoreSectionExtraction.c
   Image/Image.c
   Image/Image.h
