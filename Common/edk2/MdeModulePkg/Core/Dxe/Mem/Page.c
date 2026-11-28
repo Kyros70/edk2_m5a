@@ -13,6 +13,32 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 STATIC
 VOID
+FbMarkRow4 (
+  IN UINTN   Index,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Base;
+  UINTN            X;
+  UINTN            Y;
+  UINT64           Addr;
+
+  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1380 * 720 + 16 + Index * 48) * 4);
+  for (Y = 0; Y < 32; Y++) {
+    for (X = 0; X < 32; X++) {
+      Base[Y * 720 + X] = Color;
+    }
+
+    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
+      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
+    }
+  }
+
+  __asm__ volatile ("dsb sy" : : : "memory");
+}
+
+STATIC
+VOID
 FbMarkRow3 (
   IN UINTN   Index,
   IN UINT32  Color
@@ -215,6 +241,7 @@ CoreAddRange (
   //
   // Memory map being altered so updated key
   //
+  FbMarkRow4 (0, 0x00FFFFFF);
   mMemoryMapKey += 1;
 
   //
@@ -227,6 +254,7 @@ CoreAddRange (
   // returns and the lock is released.
   //
   CoreNotifySignalList (&gEfiEventMemoryMapChangeGuid);
+  FbMarkRow4 (1, 0x00FFFF00);
 
   //
   // Look for adjoining memory descriptor
@@ -262,6 +290,7 @@ CoreAddRange (
   // Add descriptor
   //
 
+  FbMarkRow4 (2, 0x0000FFFF);
   mMapStack[mMapDepth].Signature    = MEMORY_MAP_SIGNATURE;
   mMapStack[mMapDepth].FromPages    = FALSE;
   mMapStack[mMapDepth].Type         = Type;
@@ -272,6 +301,7 @@ CoreAddRange (
   InsertTailList (&gMemoryMap, &mMapStack[mMapDepth].Link);
 
   mMapDepth += 1;
+  FbMarkRow4 (3, 0x0000FF00);
   ASSERT (mMapDepth < MAX_MAP_DEPTH);
 
   return;
