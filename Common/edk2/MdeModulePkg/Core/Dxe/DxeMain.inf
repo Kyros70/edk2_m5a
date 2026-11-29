@@ -74,6 +74,7 @@
   MdeModulePkg/MdeModulePkg.dec
 
 [LibraryClasses]
+  SerialPortLib
   BaseMemoryLib
   CacheMaintenanceLib
   UefiDecompressLib

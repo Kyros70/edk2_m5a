@@ -37,6 +37,8 @@ FbMarkRow4 (
   __asm__ volatile ("dsb sy" : : : "memory");
 }
 
+extern VOID FbLog (CONST CHAR8 *, UINT64);
+
 STATIC
 VOID
 FbMarkRow3 (
@@ -1104,6 +1106,15 @@ CoreFindFreePagesI (
   UINT64      DescNumberOfBytes;
   LIST_ENTRY  *Link;
   MEMORY_MAP  *Entry;
+
+  STATIC UINTN  mFbFfpCnt;
+
+  if (mFbFfpCnt++ < 4) {
+    FbLog ("FFP.MAX", MaxAddress);
+    FbLog ("FFP.MIN", MinAddress);
+    FbLog ("FFP.PGS", NumberOfPages);
+    FbLog ("FFP.TYP", (UINT64)NewType);
+  }
 
   if ((MaxAddress < EFI_PAGE_MASK) || (NumberOfPages == 0)) {
     return 0;

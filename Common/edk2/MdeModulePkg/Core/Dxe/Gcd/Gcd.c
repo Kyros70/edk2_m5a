@@ -14,6 +14,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Gcd.h"
 #include "Mem/HeapGuard.h"
 
+extern VOID FbLog (CONST CHAR8 *, UINT64);
+
 STATIC
 VOID
 FbMarkRow (
@@ -2499,6 +2501,10 @@ CoreInitializeMemoryServices (
   //
   // Declare the very first memory region, so the EFI Memory Services are available.
   //
+  FbLog ("BASE", BaseAddress);
+  FbLog ("LEN", Length);
+  FbLog ("MINSZ", MinimalMemorySizeNeeded);
+  FbLog ("CAPS", Capabilities);
   FbMarkRow (4, 0x00FF00FF);
   CoreAddMemoryDescriptor (
     EfiConventionalMemory,

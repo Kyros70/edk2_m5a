@@ -1,4 +1,5 @@
 #include <Uefi.h>
+#include <Library/SerialPortLib.h>
 
 #define NOINSTR  __attribute__((no_instrument_function))
 
@@ -119,14 +120,14 @@ FbTraceLine (
 
   Hex = "0123456789ABCDEF";
   Y0  = 700 + Slot * 28;
-  FbTraceGlyph (16, Y0, Marker);
+  FbTraceGlyph (440, Y0, Marker);
   for (I = 0; I < 8; I++) {
-    FbTraceGlyph (16 + 12 * (I + 1), Y0, Hex[(Value >> (28 - I * 4)) & 0xF]);
+    FbTraceGlyph (440 + 12 * (I + 1), Y0, Hex[(Value >> (28 - I * 4)) & 0xF]);
   }
 
   Fb = (volatile UINT32 *)0x9E000000ULL;
   for (Y = 0; Y < 24; Y++) {
-    for (Addr = (UINT64)(UINTN)&Fb[(Y0 + Y) * 720 + 16]; Addr < (UINT64)(UINTN)&Fb[(Y0 + Y) * 720 + 16 + 108]; Addr += 64) {
+    for (Addr = (UINT64)(UINTN)&Fb[(Y0 + Y) * 720 + 440]; Addr < (UINT64)(UINTN)&Fb[(Y0 + Y) * 720 + 440 + 108]; Addr += 64) {
       __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
     }
   }
@@ -166,4 +167,29 @@ __cyg_profile_func_exit (
   VOID  *Site
   )
 {
+}
+
+NOINSTR
+VOID
+FbLog (
+  IN CONST CHAR8  *Tag,
+  IN UINT64       Value
+  )
+{
+  CHAR8   B[40];
+  UINTN   I;
+  INTN    Sh;
+
+  I = 0;
+  while ((*Tag != 0) && (I < 12)) {
+    B[I++] = *Tag++;
+  }
+
+  B[I++] = '=';
+  for (Sh = 60; Sh >= 0; Sh -= 4) {
+    B[I++] = "0123456789ABCDEF"[(Value >> Sh) & 0xF];
+  }
+
+  B[I++] = '\n';
+  SerialPortWrite ((UINT8 *)B, I);
 }
