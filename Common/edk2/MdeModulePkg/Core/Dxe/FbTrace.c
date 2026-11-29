@@ -43,8 +43,19 @@ __cyg_profile_func_enter (
   VOID  *Site
   )
 {
-  FbTraceDraw (1300, (UINT32)(UINTN)Fn);
-  FbTraceDraw (1330, (UINT32)(UINTN)Site);
+  volatile UINT32  *H;
+  UINTN            I;
+
+  H = (volatile UINT32 *)0x9E700000ULL;
+  for (I = 5; I > 0; I--) {
+    H[I] = H[I - 1];
+  }
+
+  H[0] = (UINT32)(UINTN)Fn;
+  for (I = 0; I < 6; I++) {
+    FbTraceDraw (1330 - I * 30, H[I]);
+  }
+
   __asm__ volatile ("dsb sy" : : : "memory");
 }
 
