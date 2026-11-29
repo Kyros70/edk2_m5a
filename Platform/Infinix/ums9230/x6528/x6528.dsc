@@ -21,10 +21,10 @@
   # RELEASE by default filters everything except DEBUG_ERROR. Keep all levels
   # so the framebuffer serial lib paints progress text on the Infinix panel.
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0f
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800000C7
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800000FF
 
   # 500 ms per printed line keeps the single ASSERT line on screen.
-  gSprdTokenSpaceGuid.PcdMipiFrameBufferDelay|100000
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferDelay|0
 
   # NT36528 DJN panel from X6528 DTBO dump: hactive 0x2d0, vactive 0x64c
   gSprdTokenSpaceGuid.PcdMipiFrameBufferWidth|720
