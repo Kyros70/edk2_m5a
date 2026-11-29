@@ -393,6 +393,17 @@ DefaultExceptionHandler (
       ));
   }
 
+  RawHexLine ("\nEND ELR=", SystemContext.SystemContextAArch64->ELR);
+  RawHexLine ("END ESR=", SystemContext.SystemContextAArch64->ESR);
+  RawHexLine ("END FAR=", SystemContext.SystemContextAArch64->FAR);
+  RawHexLine ("END LR =", SystemContext.SystemContextAArch64->LR);
+  RawHexLine ("END SP =", SystemContext.SystemContextAArch64->SP);
+  RawHexLine ("END X0 =", SystemContext.SystemContextAArch64->X0);
+  RawHexLine ("END X1 =", SystemContext.SystemContextAArch64->X1);
+  RawHexLine ("END X2 =", SystemContext.SystemContextAArch64->X2);
+  RawHexLine ("END X19=", SystemContext.SystemContextAArch64->X19);
+  RawHexLine ("END X20=", SystemContext.SystemContextAArch64->X20);
+
   ASSERT (FALSE);
   CpuDeadLoop ();
 }
