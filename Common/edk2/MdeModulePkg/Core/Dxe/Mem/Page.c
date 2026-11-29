@@ -2140,6 +2140,29 @@ Done:
   @return The allocated memory, or NULL
 
 **/
+STATIC
+VOID
+FbDumpMemMap (
+  VOID
+  )
+{
+  LIST_ENTRY  *L;
+  MEMORY_MAP  *E;
+  UINTN       N;
+
+  N = 0;
+  for (L = gMemoryMap.ForwardLink; (L != &gMemoryMap) && (N < 8); L = L->ForwardLink, N++) {
+    E = CR (L, MEMORY_MAP, Link, MEMORY_MAP_SIGNATURE);
+    FbLog ("MM.START", E->Start);
+    FbLog ("MM.END", E->End);
+    FbLog ("MM.TYPE", (UINT64)E->Type);
+    FbLog ("MM.ATTR", E->Attribute);
+  }
+
+  FbLog ("MM.COUNT", N);
+}
+
+
 VOID *
 CoreAllocatePoolPages (
   IN EFI_MEMORY_TYPE  PoolType,
@@ -2166,6 +2189,7 @@ CoreAllocatePoolPages (
   //
   if (Start == 0) {
     DEBUG ((DEBUG_ERROR | DEBUG_PAGE, "AllocatePoolPages: failed to allocate %d pages\n", (UINT32)NumberOfPages));
+    FbDumpMemMap ();
   } else {
     if (NeedGuard) {
       CoreConvertPagesWithGuard (Start, NumberOfPages, PoolType);
