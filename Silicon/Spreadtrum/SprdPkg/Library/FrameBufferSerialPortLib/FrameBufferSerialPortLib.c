@@ -350,6 +350,11 @@ void FbConFlush(void)
 
 void FbConPutCharWithFactor(char c, int type, unsigned scale_factor)
 {
+  if (!m_Initialized) {
+    FbConReset();
+    m_Initialized = TRUE;
+  }
+
   FB_SHARED_STATE *S   = (FB_SHARED_STATE *)((UINTN)FixedPcdGet32(PcdMipiFrameBufferAddress) + FB_SHARED_OFFSET);
   UINT64           Now = FbReadTick();
   UINT64           Frq = FbReadFreq();
