@@ -14,9 +14,9 @@
 //
 // 时钟域基地址 (ums9230/Y60)
 //
-#define AON_CLK_BASE     0x64920000
-#define AP_AHB_CLK_BASE  0x20010000
-#define AP_APB_CLK_BASE  0x71300000
+#define AON_CLK_BASE     0x64000000
+#define AP_AHB_CLK_BASE  0x20400000
+#define AP_APB_CLK_BASE  0x20000000
 
 //
 // 各个门控寄存器偏移（相对基地址）
