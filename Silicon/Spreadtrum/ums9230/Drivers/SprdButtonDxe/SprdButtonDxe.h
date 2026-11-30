@@ -10,8 +10,8 @@
 #define _SPRD_BUTTON_DXE_H_
 
 
-#define AP_EIC_BASE         0x40210000
-#define ADI_BASE            0x40380000
+#define AP_EIC_BASE         0x64100000
+#define ADI_BASE            0x64200000
 #define PMIC_EIC_BASE       0x280
 #define REG_ADI_RD_CMD      0x28
 #define REG_ADI_RD_DATA     0x2C
