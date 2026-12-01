@@ -20,7 +20,7 @@
 #include <Protocol/SprdGpioProtocol.h>
 #include "SprdButtonDxe.h"
 
-#define KEY_QUEUE_SIZE 16
+#define KEY_QUEUE_SIZE 64
 
 typedef struct {
   EFI_INPUT_KEY Keys[KEY_QUEUE_SIZE];
@@ -104,7 +104,7 @@ EnqueueKey (
   UINTN Next = (mQueue.Tail + 1) % KEY_QUEUE_SIZE;
 
   if (Next == mQueue.Head) {
-    DEBUG ((DEBUG_WARN, "[BTN] Queue full, dropping key\n"));
+    gBS->SignalEvent (mWaitEvent);
     return;
   }
 
@@ -170,24 +170,21 @@ ScanTimerHandler (
     if (!lastVolUp) {
       EFI_INPUT_KEY Key = { SCAN_UP, 0 };
       EnqueueKey (&Key);
-      DEBUG ((DEBUG_INFO, "[BTN] VOL+ pressed\n"));
       holdVolUp = 0;
       repeatVolUp = FALSE;
     } else {
       holdVolUp++;
-      if (holdVolUp == 10) {
+      if (holdVolUp == 5) {
         EFI_INPUT_KEY Key = { SCAN_UP, 0 };
         EnqueueKey (&Key);
-        DEBUG ((DEBUG_INFO, "[BTN] VOL+ auto-repeat start\n"));
         repeatVolUp = TRUE;
-      } else if (holdVolUp > 10 && repeatVolUp) {
+      } else if (holdVolUp > 5 && repeatVolUp && (holdVolUp % 3) == 0) {
         EFI_INPUT_KEY Key = { SCAN_UP, 0 };
         EnqueueKey (&Key);
       }
     }
   } else {
     if (lastVolUp) {
-      DEBUG ((DEBUG_INFO, "[BTN] VOL+ released\n"));
       holdVolUp = 0;
       repeatVolUp = FALSE;
     }
@@ -198,24 +195,21 @@ ScanTimerHandler (
     if (!lastVolDown) {
       EFI_INPUT_KEY Key = { SCAN_DOWN, 0 };
       EnqueueKey (&Key);
-      DEBUG ((DEBUG_INFO, "[BTN] VOL- pressed\n"));
       holdVolDown = 0;
       repeatVolDown = FALSE;
     } else {
       holdVolDown++;
-      if (holdVolDown == 10) {
+      if (holdVolDown == 5) {
         EFI_INPUT_KEY Key = { SCAN_DOWN, 0 };
         EnqueueKey (&Key);
-        DEBUG ((DEBUG_INFO, "[BTN] VOL- auto-repeat start\n"));
         repeatVolDown = TRUE;
-      } else if (holdVolDown > 10 && repeatVolDown) {
+      } else if (holdVolDown > 5 && repeatVolDown && (holdVolDown % 3) == 0) {
         EFI_INPUT_KEY Key = { SCAN_DOWN, 0 };
         EnqueueKey (&Key);
       }
     }
   } else {
     if (lastVolDown) {
-      DEBUG ((DEBUG_INFO, "[BTN] VOL- released\n"));
       holdVolDown = 0;
       repeatVolDown = FALSE;
     }
@@ -226,24 +220,21 @@ ScanTimerHandler (
     if (!lastPower) {
       EFI_INPUT_KEY Key = { 0, CHAR_CARRIAGE_RETURN };
       EnqueueKey (&Key);
-      DEBUG ((DEBUG_INFO, "[BTN] POWER pressed\n"));
       holdPower = 0;
       repeatPower = FALSE;
     } else {
       holdPower++;
-      if (holdPower == 10) {
+      if (FALSE) {
         EFI_INPUT_KEY Key = { 0, CHAR_CARRIAGE_RETURN };
         EnqueueKey (&Key);
-        DEBUG ((DEBUG_INFO, "[BTN] POWER auto-repeat start\n"));
         repeatPower = TRUE;
-      } else if (holdPower > 10 && repeatPower) {
+      } else if (FALSE) {
         EFI_INPUT_KEY Key = { 0, CHAR_CARRIAGE_RETURN };
         EnqueueKey (&Key);
       }
     }
   } else {
     if (lastPower) {
-      DEBUG ((DEBUG_INFO, "[BTN] POWER released\n"));
       holdPower = 0;
       repeatPower = FALSE;
     }
@@ -277,7 +268,6 @@ SprdButtonDxeEntry (
     Status = ClockProtocol->GetClockID (ClockProtocol, "adi", &ClkId);
     if (!EFI_ERROR (Status)) {
       ClockProtocol->EnableClock (ClockProtocol, ClkId);
-      DEBUG ((DEBUG_INFO, "[BTN] ADI clock enabled\n"));
     } else {
       DEBUG ((DEBUG_WARN, "[BTN] ADI clock not found\n"));
     }
@@ -285,7 +275,6 @@ SprdButtonDxeEntry (
     Status = ClockProtocol->GetClockID (ClockProtocol, "eic_debounce", &ClkId);
     if (!EFI_ERROR (Status)) {
       ClockProtocol->EnableClock (ClockProtocol, ClkId);
-      DEBUG ((DEBUG_INFO, "[BTN] EIC debounce clock enabled\n"));
     } else {
       DEBUG ((DEBUG_WARN, "[BTN] EIC debounce clock not found\n"));
     }
