@@ -11,6 +11,7 @@
 **/
 
 #include <Guid/EventGroup.h>
+#include <Guid/GlobalVariable.h>
 #include <Guid/SerialPortLibVendor.h>
 #include <Guid/TtyTerm.h>
 #include <IndustryStandard/Pci22.h>
@@ -333,6 +334,41 @@ PlatformRegisterFvBootOption(
   EfiBootManagerFreeLoadOption(&NewOption);
   EfiBootManagerFreeLoadOptions(BootOptions, BootOptionCount);
   return OptionNumber;
+}
+
+STATIC
+VOID
+PlatformPromoteBootOption (
+  UINT16 OptionNumber
+  )
+{
+  EFI_BOOT_MANAGER_LOAD_OPTION *Opts;
+  UINTN                        Count;
+  UINTN                        I;
+  UINTN                        N;
+  UINT16                       *Order;
+
+  Opts = EfiBootManagerGetLoadOptions (&Count, LoadOptionTypeBoot);
+  if (Opts == NULL || Count == 0) {
+    return;
+  }
+  Order = AllocatePool ((Count + 1) * sizeof (UINT16));
+  if (Order != NULL) {
+    Order[0] = OptionNumber;
+    N = 1;
+    for (I = 0; I < Count; I++) {
+      if (Opts[I].OptionNumber != OptionNumber) {
+        Order[N++] = (UINT16)Opts[I].OptionNumber;
+      }
+    }
+    gRT->SetVariable (
+           L"BootOrder", &gEfiGlobalVariableGuid,
+           EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+           N * sizeof (UINT16), Order
+           );
+    FreePool (Order);
+  }
+  EfiBootManagerFreeLoadOptions (Opts, Count);
 }
 
 STATIC
@@ -677,6 +713,11 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   //
   PlatformRegisterFvBootOption(
       &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
+#ifdef ENABLE_SIMPLE_INIT
+  PlatformPromoteBootOption (
+    PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE)
+    );
+#endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
   //
