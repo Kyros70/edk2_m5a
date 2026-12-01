@@ -82,7 +82,6 @@ ApGpioGet (
   UINT32 Gpio
   )
 {
-  ApGpioRequest (Gpio);
   UINT32 Val = MmioRead32 (ApGpioAddr (Gpio, REG_DATA));
   return (BOOLEAN)((Val >> (Gpio % GPIO_GROUP_NR)) & 1);
 }
@@ -170,7 +169,6 @@ ApEicGet (
   if (Base == 0) {
     return FALSE;
   }
-  ApEicRequest (EicId);
   UINT32 Val = MmioRead32 (Base + EIC_DBNC_DATA);
   return (BOOLEAN)((Val >> (EicId % EIC_PER_BANK_NR)) & 1);
 }
@@ -211,7 +209,6 @@ PmicEicGet (
   if (Eic >= 16) {
     return FALSE;
   }
-  PmicEicRequest (Eic);
   UINT16 Data = AdiRead (PMIC_EIC_BASE + REG_DATA);
   return (BOOLEAN)((Data >> Eic) & 1);
 }

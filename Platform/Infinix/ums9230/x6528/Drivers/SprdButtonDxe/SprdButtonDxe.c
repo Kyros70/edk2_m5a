@@ -157,6 +157,28 @@ ScanTimerHandler (
   // Vol- is active high: keep the raw level.
   power   = !power;
 
+  {
+    static BOOLEAN rawUp, rawDown, rawPower;
+    static BOOLEAN stUp, stDown, stPower;
+    static BOOLEAN seeded = FALSE;
+
+    if (!seeded) {
+      rawUp = stUp = volUp;
+      rawDown = stDown = volDown;
+      rawPower = stPower = power;
+      seeded = TRUE;
+    }
+    if (volUp == rawUp)     { stUp = volUp; }
+    if (volDown == rawDown) { stDown = volDown; }
+    if (power == rawPower)  { stPower = power; }
+    rawUp = volUp;
+    rawDown = volDown;
+    rawPower = power;
+    volUp = stUp;
+    volDown = stDown;
+    power = stPower;
+  }
+
   if (!initialized) {
     lastVolUp   = volUp;
     lastVolDown = volDown;
