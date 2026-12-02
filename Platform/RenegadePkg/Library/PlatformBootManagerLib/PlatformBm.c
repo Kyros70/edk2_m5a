@@ -733,6 +733,18 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
         Print (L"ExitData: %.*s\n", (SiOpt.ExitDataSize / sizeof (CHAR16)), SiOpt.ExitData);
       }
       EfiBootManagerFreeLoadOption (&SiOpt);
+      {
+        EFI_GUID SiLogGuid = { 0x5a1c0de1, 0x0b0b, 0x4c4c, { 0x9d, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
+        CHAR8    SiLog[4096];
+        UINTN    SiLogSize = sizeof (SiLog) - 1;
+
+        if (!EFI_ERROR (gRT->GetVariable (L"SimpleInitLog", &SiLogGuid, NULL, &SiLogSize, SiLog))) {
+          SiLog[SiLogSize] = 0;
+          Print (L"\n--- Simple Init log ---\n%a\n", SiLog);
+        } else {
+          Print (L"\n(no Simple Init log)\n");
+        }
+      }
     } else {
       Print (L"\nCannot load option %s\n", SiVar);
     }

@@ -31,8 +31,8 @@
   gSprdTokenSpaceGuid.PcdMipiFrameBufferHeight|1612
 
   gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Unisoc"
-  gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"X6528"
-  gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"X6528"
+  gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"M5A"
+  gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"M5A"
 
   gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|FALSE
 

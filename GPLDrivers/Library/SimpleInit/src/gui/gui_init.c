@@ -29,6 +29,7 @@
 #include"gui/lua.h"
 #endif
 #include"str.h"
+extern void si_log(const char*fmt,...);
 #include"gui.h"
 #include"confd.h"
 #include"system.h"
@@ -546,7 +547,7 @@ void gui_set_run_exit(runnable_t*run){
 }
 
 void gui_run_and_exit(runnable_t*run){
-	AsciiPrint("[SI] gui_run_and_exit %p\n",run);
+	si_log("[SI] gui_run_and_exit %p\n",run);
 	run_exit=run,gui_run=false;
 }
 

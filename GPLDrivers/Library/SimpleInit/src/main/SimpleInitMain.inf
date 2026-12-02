@@ -21,6 +21,10 @@
   ReportStatusCodeLib
   SimpleInitGUI
   UefiApplicationEntryPoint
+  UefiRuntimeServicesTableLib
+  PrintLib
+  BaseLib
+  BaseMemoryLib
 
 [Guids]
   gSimpleInitFileGuid

@@ -9,6 +9,10 @@
 #ifdef ENABLE_UEFI
 #include<Library/PcdLib.h>
 #include<Library/UefiLib.h>
+#include<Library/BaseLib.h>
+#include<Library/PrintLib.h>
+#include<Library/BaseMemoryLib.h>
+#include<Library/UefiRuntimeServicesTableLib.h>
 #include<Library/DebugLib.h>
 #include<Library/UefiBootManagerLib.h>
 #include<Library/ReportStatusCodeLib.h>
@@ -26,8 +30,22 @@
 #define TAG "main"
 
 EFI_STATUS EFIAPI UefiMain(IN EFI_HANDLE ih,IN EFI_SYSTEM_TABLE*st);
+static CHAR8 si_buf[4096];
+static UINTN si_len=0;
+void si_log(const char*fmt,...){
+	VA_LIST a;
+	CHAR8 line[160];
+	VA_START(a,fmt);
+	AsciiVSPrint(line,sizeof(line),fmt,a);
+	VA_END(a);
+	UINTN l=AsciiStrLen(line);
+	if(si_len+l+1<sizeof(si_buf)){CopyMem(si_buf+si_len,line,l);si_len+=l;si_buf[si_len]=0;}
+	EFI_GUID g={0x5a1c0de1,0x0b0b,0x4c4c,{0x9d,0x11,0x22,0x33,0x44,0x55,0x66,0x77}};
+	gRT->SetVariable(L"SimpleInitLog",&g,EFI_VARIABLE_BOOTSERVICE_ACCESS,si_len+1,si_buf);
+	AsciiPrint("%a",line);
+}
 void si_exit_trace(int status,void*ra){
-	AsciiPrint("[SI] exit(%d) ra=%p base=%p\n",status,ra,&UefiMain);
+	si_log("[SI] exit(%d) ra=%p base=%p\n",status,ra,&UefiMain);
 }
 
 int main_retval=0;
@@ -41,20 +59,20 @@ static void show_bootmenu(void*d __attribute__((unused))){
 static int post_main(){
 	int r;
 	logger_set_console(PcdGetBool(PcdLoggerdUseConsole));
-	AsciiPrint("[SI] >confd_init\n");confd_init();
-	AsciiPrint("[SI] >logger_init\n");logger_init();
+	si_log("[SI] >confd_init\n");confd_init();
+	si_log("[SI] >logger_init\n");logger_init();
 	tlog_notice("initialize simple-init");
 	tlog_debug("simple init main entry point at %p",&UefiMain);
-	if((r=gui_pre_init())!=0){AsciiPrint("[SI] gui_pre_init=%d\n",r);return r;}
-	if((r=gui_screen_init())!=0){AsciiPrint("[SI] gui_screen_init=%d\n",r);return r;}
-	AsciiPrint("[SI] >splash_draw\n");gui_splash_draw();
+	if((r=gui_pre_init())!=0){si_log("[SI] gui_pre_init=%d\n",r);return r;}
+	if((r=gui_screen_init())!=0){si_log("[SI] gui_screen_init=%d\n",r);return r;}
+	si_log("[SI] >splash_draw\n");gui_splash_draw();
 	lv_task_handler();
 
 	gui_splash_set_text(true,_("Initializing config store..."));
 	confd_dump(LEVEL_VERBOSE);
 
 	gui_splash_set_text(true,_("Loading extra UEFI Drivers..."));
-	AsciiPrint("[SI] >load_drivers\n");boot_load_drivers();
+	si_log("[SI] >load_drivers\n");boot_load_drivers();
 
 	gui_splash_set_text(true,_("Initializing I18N locale..."));
 	char*lang=confd_get_string("language",NULL);
@@ -62,7 +80,7 @@ static int post_main(){
 	lang_init_locale();
 
 	gui_splash_set_text(true,_("Initializing Boot Manager..."));
-	AsciiPrint("[SI] >boot_init_configs\n");boot_init_configs();
+	si_log("[SI] >boot_init_configs\n");boot_init_configs();
 
 	#ifdef ENABLE_LUA
 	gui_splash_set_text(true,_("Initializing LUA Framework..."));
@@ -74,9 +92,9 @@ static int post_main(){
 	#endif
 
 	gui_splash_set_text(true,_("Starting boot menu..."));
-	AsciiPrint("[SI] >splash_exit\n");gui_splash_exit(true,show_bootmenu);
+	si_log("[SI] >splash_exit\n");gui_splash_exit(true,show_bootmenu);
 	r=gui_main();
-	AsciiPrint("[SI] gui_main returned %d\n",r);
+	si_log("[SI] gui_main returned %d\n",r);
 	if(r!=0)return r;
 	return 0;
 }

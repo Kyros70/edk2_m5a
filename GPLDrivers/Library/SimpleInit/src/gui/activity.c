@@ -15,6 +15,7 @@
 #ifdef ENABLE_UEFI
 #include<Library/UefiLib.h>
 #endif
+extern void si_log(const char*fmt,...);
 #include"gui/activity.h"
 #include"gui/xmlrender.h"
 #define TAG "activity"
@@ -25,7 +26,7 @@ static struct gui_activity*exclusive=NULL;
 
 int guiact_do_exit(){
 	#ifdef ENABLE_UEFI
-	AsciiPrint("[SI] guiact_do_exit\n");
+	si_log("[SI] guiact_do_exit\n");
 	#endif
 	gui_run=false;
 	return 0;
