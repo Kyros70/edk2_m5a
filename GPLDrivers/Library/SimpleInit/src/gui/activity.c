@@ -12,6 +12,9 @@
 #include"gui.h"
 #include"logger.h"
 #include"gui/sysbar.h"
+#ifdef ENABLE_UEFI
+#include<Library/UefiLib.h>
+#endif
 #include"gui/activity.h"
 #include"gui/xmlrender.h"
 #define TAG "activity"
@@ -21,6 +24,9 @@ static list*registers=NULL;
 static struct gui_activity*exclusive=NULL;
 
 int guiact_do_exit(){
+	#ifdef ENABLE_UEFI
+	AsciiPrint("[SI] guiact_do_exit\n");
+	#endif
 	gui_run=false;
 	return 0;
 }

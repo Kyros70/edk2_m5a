@@ -8,6 +8,7 @@
 
 #ifdef ENABLE_UEFI
 #include<Library/PcdLib.h>
+#include<Library/UefiLib.h>
 #include<Library/DebugLib.h>
 #include<Library/UefiBootManagerLib.h>
 #include<Library/ReportStatusCodeLib.h>
@@ -39,8 +40,8 @@ static int post_main(){
 	logger_init();
 	tlog_notice("initialize simple-init");
 	tlog_debug("simple init main entry point at %p",&UefiMain);
-	if((r=gui_pre_init())!=0)return r;
-	if((r=gui_screen_init())!=0)return r;
+	if((r=gui_pre_init())!=0){AsciiPrint("[SI] gui_pre_init=%d\n",r);return r;}
+	if((r=gui_screen_init())!=0){AsciiPrint("[SI] gui_screen_init=%d\n",r);return r;}
 	gui_splash_draw();
 	lv_task_handler();
 
@@ -69,7 +70,9 @@ static int post_main(){
 
 	gui_splash_set_text(true,_("Starting boot menu..."));
 	gui_splash_exit(true,show_bootmenu);
-	if((r=gui_main())!=0)return r;
+	r=gui_main();
+	AsciiPrint("[SI] gui_main returned %d\n",r);
+	if(r!=0)return r;
 	return 0;
 }
 

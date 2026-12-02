@@ -546,6 +546,7 @@ void gui_set_run_exit(runnable_t*run){
 }
 
 void gui_run_and_exit(runnable_t*run){
+	AsciiPrint("[SI] gui_run_and_exit %p\n",run);
 	run_exit=run,gui_run=false;
 }
 
