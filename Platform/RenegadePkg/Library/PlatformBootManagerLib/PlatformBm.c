@@ -667,7 +667,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       Print(VERSION_STRING_PREFIX L"%s\n", PcdGetPtr(PcdFirmwareVersionString));
     }
 #ifdef ENABLE_SIMPLE_INIT
-    Print(L"Press any side button for SimpleInitGUI");
+    Print(L"Starting SimpleInitGUI...");
 #else
     Print(L"Press any side button for Boot Options");
 #endif
@@ -714,9 +714,31 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   PlatformRegisterFvBootOption(
       &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
-  PlatformPromoteBootOption (
-    PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE)
-    );
+  {
+    UINT16                       SiNum;
+    EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
+    CHAR16                       SiVar[16];
+    EFI_INPUT_KEY                SiKey;
+    UINTN                        SiIdx;
+
+    SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
+    PlatformPromoteBootOption (SiNum);
+    UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
+    Print (L"\nStarting Simple Init (%s)...\n", SiVar);
+    if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
+      EfiBootManagerBoot (&SiOpt);
+      Print (L"\nSimple Init returned: %r\n", SiOpt.Status);
+      if (SiOpt.ExitDataSize != 0 && SiOpt.ExitData != NULL) {
+        Print (L"ExitData: %.*s\n", (SiOpt.ExitDataSize / sizeof (CHAR16)), SiOpt.ExitData);
+      }
+      EfiBootManagerFreeLoadOption (&SiOpt);
+    } else {
+      Print (L"\nCannot load option %s\n", SiVar);
+    }
+    Print (L"\nPress any key to continue to boot options...\n");
+    gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &SiIdx);
+    gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey);
+  }
 #endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
@@ -765,7 +787,7 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
   Status = BootLogoUpdateProgress(
       White.Pixel, Black.Pixel,
 #ifdef ENABLE_SIMPLE_INIT
-      L"Press any side button for SimpleInitGUI",
+      L"Starting SimpleInitGUI...",
 #else
       L"Press any side button for Boot Options",
 #endif
