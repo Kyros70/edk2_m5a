@@ -24,7 +24,7 @@
 #define GPIO_TP_IRQ      144
 #define GPIO_TP_RST      146
 #define TP_RES_X         720
-#define TP_RES_Y         1600
+#define TP_RES_Y         1612
 #define SPI_SPEED_HZ     6000000
 #define SPI_SRC_HZ       192000000
 #define POLL_100NS       100000       /* 10 ms */
