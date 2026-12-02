@@ -736,9 +736,12 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
     } else {
       Print (L"\nCannot load option %s\n", SiVar);
     }
-    Print (L"\nPress any key to continue to boot options...\n");
-    gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &SiIdx);
-    gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey);
+    Print (L"\nContinuing to boot options in 20 s...\n");
+    for (SiIdx = 0; SiIdx < 20; SiIdx++) {
+      gBS->Stall (1000000);
+    }
+    while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey))) {
+    }
   }
 #endif
 
