@@ -19,8 +19,8 @@ SMBIOS_TABLE_TYPE4 mProcessorInfoType4_a75 = {
     3,                // ProcessorVersion String
     { 0, 0, 0, 0, 0, 1 }, // Voltage
     0,                // ExternalClock
-    1800,             // MaxSpeed
-    1800,             // CurrentSpeed
+    1612,             // MaxSpeed
+    1612,             // CurrentSpeed
     0x41,             // Status
     ProcessorUpgradeOther,
     0,                // L1CacheHandle (updated at runtime)
@@ -47,8 +47,8 @@ SMBIOS_TABLE_TYPE4 mProcessorInfoType4_a55 = {
     3,
     { 0, 0, 0, 0, 0, 1 },
     0,
-    1800,
-    1800,
+    1612,
+    1612,
     0x41,
     ProcessorUpgradeOther,
     0, 0, 0xFFFF, 0, 0, 0,
