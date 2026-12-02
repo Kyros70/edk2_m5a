@@ -209,13 +209,8 @@ PmicEicGet (
   if (Eic >= 16) {
     return FALSE;
   }
-  STATIC UINT16 Last = 0;
-  UINT16 Data;
-
-  if (AdiReadChecked (PMIC_EIC_BASE + REG_DATA, &Data)) {
-    Last = Data;
-  }
-  return (BOOLEAN)((Last >> Eic) & 1);
+  UINT16 Data = AdiRead (PMIC_EIC_BASE + REG_DATA);
+  return (BOOLEAN)((Data >> Eic) & 1);
 }
 
 STATIC
