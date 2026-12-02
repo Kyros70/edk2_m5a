@@ -12,7 +12,7 @@ env:
 
 jobs:
   build:
-    runs-on: namespace-profile-kyros
+    runs-on: namespace-profile-edk
     permissions:
       contents: write
     steps:
