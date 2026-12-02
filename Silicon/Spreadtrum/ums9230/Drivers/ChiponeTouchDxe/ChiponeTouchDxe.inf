@@ -1,0 +1,29 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = ChiponeTouchDxe
+  FILE_GUID                      = 3A6E0C52-91B4-4F7D-8E21-5C9D7A1B4E60
+  MODULE_TYPE                    = DXE_DRIVER
+  ENTRY_POINT                    = ChiponeTouchEntry
+
+[Sources]
+  ChiponeTouchDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Silicon/Spreadtrum/SprdPkg/SprdPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  DebugLib
+  IoLib
+  TimerLib
+  BaseMemoryLib
+
+[Protocols]
+  gEfiAbsolutePointerProtocolGuid
+  gSprdGpioProtocolGuid
+
+[Depex]
+  gSprdGpioProtocolGuid

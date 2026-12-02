@@ -1,0 +1,325 @@
+/** @file
+  ChiponeTouchDxe.c
+
+  ChipOne ICNL9916C (TDDI) touch driver for FreeYond M5A (UMS9230).
+  Talks TCS over SPI3 (PIO, polled) and exposes EFI_ABSOLUTE_POINTER_PROTOCOL.
+  Protocol layout taken from the stock kernel chipone_icnl__9916c driver.
+
+  SPDX-License-Identifier: GPL-2.0-only
+**/
+
+#include <Uefi.h>
+#include <Protocol/AbsolutePointer.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/DebugLib.h>
+#include <Library/IoLib.h>
+#include <Library/TimerLib.h>
+#include <Library/BaseMemoryLib.h>
+#include <Protocol/SprdGpioProtocol.h>
+
+#define SPI3_BASE        0x20150000
+#define AP_APB_EN        0x20000000   /* spi3_eb: bit 8 */
+#define AP_CLK_SPI3      0x20010058   /* mux[1:0], div[10:8] */
+
+#define GPIO_TP_IRQ      144
+#define GPIO_TP_RST      146
+#define TP_RES_X         720
+#define TP_RES_Y         1600
+#define SPI_SPEED_HZ     6000000
+#define SPI_SRC_HZ       192000000
+#define POLL_100NS       100000       /* 10 ms */
+
+#define TCS_RD_ADDR      0xF1
+#define TCS_CMD_COORD    0x4103       /* base0 | read | class1 | cmd3 */
+#define TOUCH_INFO_SIZ   112
+#define TAIL_SIZ         5
+#define FRAME_SIZ        (TOUCH_INFO_SIZ + TAIL_SIZ)
+#define MAX_TOUCH        10
+#define MSG_SIZ          7
+
+#define EV_DOWN 1
+#define EV_MOVE 2
+#define EV_STAY 3
+#define EV_UP   4
+
+/* SPRD SPI registers */
+#define R_TXD      0x00
+#define R_CLKD     0x04
+#define R_CTL0     0x08
+#define R_CTL1     0x0c
+#define R_CTL3     0x14
+#define R_CTL5     0x1c
+#define R_INT_CLR  0x24
+#define R_INT_RAW  0x28
+#define R_CTL6     0x40
+#define R_FIFO_RST 0x48
+#define R_CTL7     0x4c
+#define R_CTL8     0x54
+#define R_CTL9     0x58
+#define R_CTL10    0x5c
+#define R_CTL11    0x60
+#define FIFO_SZ    32
+
+STATIC SPRD_GPIO_PROTOCOL           *mGpio;
+STATIC EFI_ABSOLUTE_POINTER_MODE    mMode = { 0, 0, 0, TP_RES_X, TP_RES_Y, 0, 0 };
+STATIC EFI_ABSOLUTE_POINTER_STATE   mState;
+STATIC BOOLEAN                      mActive;
+STATIC BOOLEAN                      mFresh;
+STATIC EFI_EVENT                    mTimer;
+STATIC EFI_EVENT                    mWaitEvent;
+STATIC EFI_HANDLE                   mHandle;
+STATIC UINT8                        mTx[FRAME_SIZ];
+STATIC UINT8                        mRx[FRAME_SIZ];
+STATIC UINTN                        mFailCount;
+STATIC BOOLEAN                      mResetDone;
+
+STATIC UINT16 Crc16 (CONST UINT8 *D, UINTN L)
+{
+  UINT16 C = 0;
+  UINTN  I;
+  UINTN  B;
+
+  for (I = 0; I < L; I++) {
+    C ^= (UINT16)D[I] << 8;
+    for (B = 0; B < 8; B++) {
+      C = (C & 0x8000) ? (UINT16)((C << 1) ^ 0x8005) : (UINT16)(C << 1);
+    }
+  }
+  return C;
+}
+
+STATIC VOID SpiW (UINT32 R, UINT32 V) { MmioWrite32 (SPI3_BASE + R, V); }
+STATIC UINT32 SpiR (UINT32 R) { return MmioRead32 (SPI3_BASE + R); }
+
+STATIC VOID SpiHwInit (VOID)
+{
+  UINT32 V;
+  UINT32 Div;
+
+  /* clocks: spi3 gate + AP mux = twpll_192m, div 0 */
+  MmioOr32 (AP_APB_EN, 1U << 8);
+  MmioAndThenOr32 (AP_CLK_SPI3, ~((UINT32)0x3 | (0x7 << 8)), 0x3);
+
+  V = SpiR (R_CTL0);
+  V &= ~((1U << 13) | (1U << 1) | (1U << 0));
+  V |= (1U << 1);                       /* mode 0: NG_TX */
+  SpiW (R_CTL0, V);
+  SpiW (R_CTL5, 0x09);
+  SpiW (R_FIFO_RST, 1);
+  SpiW (R_FIFO_RST, 0);
+  V = SpiR (R_CTL7);
+  V &= ~((0x7U << 3) | (1U << 15));     /* 4-wire, single line */
+  SpiW (R_CTL7, V);
+  SpiW (R_INT_CLR, 0x33f);
+  SpiW (R_CTL6, (2 << 8) | 8);
+  SpiW (R_CTL3, (2 << 8) | 8);
+  Div = (SPI_SRC_HZ + (SPI_SPEED_HZ << 1) - 1) / (SPI_SPEED_HZ << 1) - 1;
+  SpiW (R_CLKD, Div);
+  V = SpiR (R_CTL0);
+  V &= ~(0x1FU << 2);
+  V |= (8U << 2);                       /* 8 bits per word */
+  SpiW (R_CTL0, V);
+}
+
+STATIC BOOLEAN SpiXfer (CONST UINT8 *Tx, UINT8 *Rx, UINTN Len)
+{
+  UINT32 V;
+  UINTN  Done = 0;
+  UINTN  N;
+  UINTN  I;
+  UINTN  Spin;
+
+  SpiHwInit ();
+  V = SpiR (R_CTL1);
+  V &= ~((3U << 12) | (3U << 14));
+  V |= (1U << 14) | (3U << 12);         /* DO stay 0, TX+RX */
+  SpiW (R_CTL1, V);
+
+  V = SpiR (R_CTL0);
+  SpiW (R_CTL0, V & ~(1U << 8));        /* CS low */
+
+  while (Done < Len) {
+    N = (Len - Done > FIFO_SZ) ? FIFO_SZ : (Len - Done);
+    V = SpiR (R_CTL8) & ~0xFU;
+    SpiW (R_CTL8, V | (UINT32)(N >> 16));
+    SpiW (R_CTL9, (UINT32)(N & 0xFFFF));
+    V = SpiR (R_CTL10) & ~0xFU;
+    SpiW (R_CTL10, V | (UINT32)(N >> 16));
+    SpiW (R_CTL11, (UINT32)(N & 0xFFFF));
+    for (I = 0; I < N; I++) {
+      MmioWrite8 (SPI3_BASE + R_TXD, Tx[Done + I]);
+    }
+    for (Spin = 0; Spin < 200000; Spin++) {
+      if (SpiR (R_INT_RAW) & (1U << 9)) {
+        break;
+      }
+    }
+    if (Spin == 200000) {
+      V = SpiR (R_CTL1) & ~(3U << 12);
+      SpiW (R_CTL1, V);
+      V = SpiR (R_CTL0);
+      SpiW (R_CTL0, V | 0xF00);
+      return FALSE;
+    }
+    for (I = 0; I < N; I++) {
+      Rx[Done + I] = MmioRead8 (SPI3_BASE + R_TXD);
+    }
+    SpiW (R_INT_CLR, (1U << 8) | (1U << 9));
+    Done += N;
+  }
+
+  V = SpiR (R_CTL1) & ~(3U << 12);
+  SpiW (R_CTL1, V);
+  V = SpiR (R_CTL0);
+  SpiW (R_CTL0, V | 0xF00);             /* CS high */
+  return TRUE;
+}
+
+STATIC BOOLEAN ReadFrame (VOID)
+{
+  UINT16 Crc;
+
+  ZeroMem (mTx, sizeof (mTx));
+  mTx[0] = TCS_RD_ADDR;
+  mTx[1] = TCS_CMD_COORD & 0xFF;
+  mTx[2] = TCS_CMD_COORD >> 8;
+  mTx[3] = FRAME_SIZ & 0xFF;
+  mTx[4] = FRAME_SIZ >> 8;
+  Crc = Crc16 (mTx, 5);
+  mTx[5] = Crc & 0xFF;
+  mTx[6] = Crc >> 8;
+
+  if (!SpiXfer (mTx, mRx, FRAME_SIZ)) {
+    return FALSE;
+  }
+  Crc = Crc16 (mRx, FRAME_SIZ - 2);
+  if (Crc != (UINT16)(mRx[FRAME_SIZ - 2] | (mRx[FRAME_SIZ - 1] << 8))) {
+    return FALSE;
+  }
+  return TRUE;
+}
+
+STATIC VOID TpReset (VOID)
+{
+  mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
+  MicroSecondDelay (1000);
+  mGpio->Set (GPIO_TP_RST, FALSE);
+  MicroSecondDelay (10000);
+  mGpio->Set (GPIO_TP_RST, TRUE);
+  MicroSecondDelay (300000);
+}
+
+STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
+{
+  UINTN  I;
+  UINT32 Num;
+  UINT8  *M;
+  UINT8  Ev;
+  UINT32 X;
+  UINT32 Y;
+  BOOLEAN Down = FALSE;
+
+  if (mGpio->Get (GPIO_TP_IRQ)) {
+    return;                             /* irq is active low */
+  }
+  if (!ReadFrame ()) {
+    if (++mFailCount == 100 && !mResetDone) {
+      mResetDone = TRUE;
+      TpReset ();
+    }
+    return;
+  }
+  mFailCount = 0;
+  Num = mRx[1];
+  if (Num > MAX_TOUCH) {
+    Num = MAX_TOUCH;
+  }
+  for (I = 0; I < Num; I++) {
+    M  = &mRx[2 + I * MSG_SIZ];
+    Ev = M[6];
+    if (Ev == EV_DOWN || Ev == EV_MOVE || Ev == EV_STAY) {
+      X = M[1] | (M[2] << 8);
+      Y = M[3] | (M[4] << 8);
+      if (X > TP_RES_X) { X = TP_RES_X; }
+      if (Y > TP_RES_Y) { Y = TP_RES_Y; }
+      mState.CurrentX = X;
+      mState.CurrentY = Y;
+      mState.CurrentZ = 0;
+      mState.ActiveButtons = 1;
+      Down = TRUE;
+      break;
+    }
+  }
+  mActive = Down;
+  if (Down) {
+    mFresh = TRUE;
+    gBS->SignalEvent (mWaitEvent);
+  }
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+AbsReset (
+  IN EFI_ABSOLUTE_POINTER_PROTOCOL *This,
+  IN BOOLEAN                       Ext
+  )
+{
+  mActive = FALSE;
+  mFresh  = FALSE;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+AbsGetState (
+  IN  EFI_ABSOLUTE_POINTER_PROTOCOL *This,
+  OUT EFI_ABSOLUTE_POINTER_STATE    *State
+  )
+{
+  if (!mActive || !mFresh) {
+    return EFI_NOT_READY;
+  }
+  CopyMem (State, &mState, sizeof (*State));
+  mFresh = FALSE;
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_ABSOLUTE_POINTER_PROTOCOL mAbs = { AbsReset, AbsGetState, NULL, &mMode };
+
+EFI_STATUS
+EFIAPI
+ChiponeTouchEntry (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  EFI_STATUS Status;
+
+  Status = gBS->LocateProtocol (&gSprdGpioProtocolGuid, NULL, (VOID **)&mGpio);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  mGpio->DirectionInput (GPIO_TP_IRQ);
+  mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
+  SpiHwInit ();
+
+  Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, NULL, NULL, &mWaitEvent);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  mAbs.WaitForInput = mWaitEvent;
+
+  Status = gBS->InstallProtocolInterface (&mHandle, &gEfiAbsolutePointerProtocolGuid, EFI_NATIVE_INTERFACE, &mAbs);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, PollTimer, NULL, &mTimer);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->SetTimer (mTimer, TimerPeriodic, POLL_100NS);
+  }
+  DEBUG ((DEBUG_ERROR, "[ChiponeTouch] Ready: %r\n", Status));
+  return Status;
+}

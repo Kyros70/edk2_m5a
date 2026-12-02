@@ -2,6 +2,7 @@
   INF Silicon/Spreadtrum/ums9230/Drivers/SprdClockDxe/SprdClockDxe.inf
   INF Silicon/Spreadtrum/ums9230/Drivers/SprdGpioDxe/SprdGpioDxe.inf
   INF Platform/Infinix/ums9230/x6528/Drivers/SprdButtonDxe/SprdButtonDxe.inf
+  INF Silicon/Spreadtrum/ums9230/Drivers/ChiponeTouchDxe/ChiponeTouchDxe.inf
   # Produces gSprdDisplayReadyProtocolGuid, required by SimpleFbDxe.
   INF Silicon/Spreadtrum/ums9230/Drivers/SprdDisplayDxe/SprdDisplayDxe.inf
 
