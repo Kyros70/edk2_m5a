@@ -13,6 +13,7 @@
 #include<Library/PrintLib.h>
 #include<Library/BaseMemoryLib.h>
 #include<Library/UefiRuntimeServicesTableLib.h>
+#include<Library/UefiBootServicesTableLib.h>
 #include<Library/DebugLib.h>
 #include<Library/UefiBootManagerLib.h>
 #include<Library/ReportStatusCodeLib.h>
@@ -61,7 +62,10 @@ static int post_main(){
 	logger_set_console(PcdGetBool(PcdLoggerdUseConsole));
 	si_log("[SI] >confd_init\n");confd_init();
 	si_log("[SI] >logger_init\n");logger_init();
+	si_log("[SI] logger_init done\n");
+	si_log("[SI] tlog_notice\n");
 	tlog_notice("initialize simple-init");
+	si_log("[SI] >gui_pre_init\n");
 	tlog_debug("simple init main entry point at %p",&UefiMain);
 	if((r=gui_pre_init())!=0){si_log("[SI] gui_pre_init=%d\n",r);return r;}
 	if((r=gui_screen_init())!=0){si_log("[SI] gui_screen_init=%d\n",r);return r;}
@@ -111,6 +115,8 @@ EFI_STATUS EFIAPI UefiMain(IN EFI_HANDLE ih,IN EFI_SYSTEM_TABLE*st){
 	main_retval=0;
 	if(setjmp(main_exit)==0)
 		main_retval=post_main();
+	si_log("[SI] UefiMain returning %d\n",main_retval);
+	gBS->Stall(15000000);
 	return main_retval;
 }
 #endif

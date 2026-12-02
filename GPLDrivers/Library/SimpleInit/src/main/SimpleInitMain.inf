@@ -22,6 +22,7 @@
   SimpleInitGUI
   UefiApplicationEntryPoint
   UefiRuntimeServicesTableLib
+  UefiBootServicesTableLib
   PrintLib
   BaseLib
   BaseMemoryLib

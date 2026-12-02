@@ -2,8 +2,10 @@
 #include "stdlib.h"
 #include <Library/UefiLib.h>
 #include <Library/DebugLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 extern int main_retval;
 extern void si_exit_trace(int status,void*ra);
+extern void si_log(const char*fmt,...);
 extern jmp_buf main_exit;
 weak_decl void exit(int status){
 	si_exit_trace(status,__builtin_return_address(0));
@@ -14,12 +16,12 @@ weak_decl void exit(int status){
 #endif
 }
 weak_decl void abort(void){
+	si_log("[SI] abort() ra=%p\n",__builtin_return_address(0));
 	// FUCK YOU
 	Print(L"FATAL ERROR\n");
 	DEBUG((EFI_D_ERROR,"FATAL ERROR\n"));
-	*((volatile int*)0)=0;
-	ASSERT(FALSE);
-	CpuDeadLoop();
+	gBS->Stall(15000000);
+	longjmp(main_exit, 0x56);
 #ifdef __GNUC__
 	__builtin_unreachable ();         // Keep GCC happy
 #endif

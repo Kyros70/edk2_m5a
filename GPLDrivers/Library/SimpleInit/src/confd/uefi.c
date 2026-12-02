@@ -107,10 +107,13 @@ int confd_init(){
 					tlog_debug("loaded %s%s",path,fn);
 					set_default(f,"%s",path);
 					c=false;
+					f=NULL;
+					break;
 				}
 			}
-			if(!c)fs_close(&f);
+			if(c&&f)fs_close(&f);
 			c=true;
+			f=NULL;
 		}
 		for(i=0;vs[i];i++)if(try_default(vs[i]))break;
 	}

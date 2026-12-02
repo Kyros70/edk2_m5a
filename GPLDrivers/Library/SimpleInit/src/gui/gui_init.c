@@ -160,7 +160,7 @@ void guess_font_size(){
 	if(gui_dpi>550)i++; // >= 551    : 72
 
 	gui_font_size=font_sizes[i];
-	gui_font_size_small=font_sizes[i-1];
+	gui_font_size_small=font_sizes[i>0?i-1:0];
 	tlog_debug("select font size %d/%d based on dpi",gui_font_size,gui_font_size_small);
 }
 
@@ -175,7 +175,9 @@ int gui_pre_init(){
 		char buf[64];
 		if(lv_mem_pool_size<=0)lv_mem_pool_size=16*1024*1024;
 		if(lv_mem_pool)free(lv_mem_pool);
+		si_log("[SI] pre_init malloc pool %u\n",(unsigned)lv_mem_pool_size);
 		if(!(lv_mem_pool=malloc(lv_mem_pool_size))){
+			si_log("[SI] pool malloc failed\n");
 			telog_emerg("alloc mem pool failed");
 			abort();
 		}
@@ -187,7 +189,9 @@ int gui_pre_init(){
 		);
 		memset(lv_mem_pool,0,lv_mem_pool_size);
 		#endif
+		si_log("[SI] pool ok, lv_init\n");
 		lv_init();
+		si_log("[SI] lv_init done\n");
 	}
 
 	#ifdef ENABLE_LUA
@@ -227,7 +231,9 @@ int gui_pre_init(){
 	}
 
 	// init gui
-	if(guidrv_init(&gui_w,&gui_h,&gui_dpi)<0)return -1;
+	si_log("[SI] guidrv_init dpi=%d\n",gui_dpi);
+	if(guidrv_init(&gui_w,&gui_h,&gui_dpi)<0){si_log("[SI] guidrv_init failed\n");return -1;}
+	si_log("[SI] guidrv ok %dx%d\n",gui_w,gui_h);
 	gui_sx=0,gui_sy=0,gui_sw=gui_w,gui_sh=gui_h;
 	indrv_init();
 	int cnt=0;
@@ -244,6 +250,7 @@ int gui_pre_init(){
 	}
 	tlog_debug("driver init done");
 	guess_font_size();
+	si_log("[SI] image_decoder_init\n");
 	image_decoder_init();
 	#ifdef ENABLE_FREETYPE2
 	lv_freetype_init(64,1,0);
@@ -272,6 +279,7 @@ int gui_pre_init(){
 
 	if(!symbol_font)telog_error("failed to load symbol font");
 	#endif
+	si_log("[SI] fonts %p %p\n",gui_font,gui_font_small);
 	if(!gui_font||!gui_font_small)return terlog_error(-1,"failed to load font");
 
 	((lv_font_t*)gui_font)->fallback=symbol_font;

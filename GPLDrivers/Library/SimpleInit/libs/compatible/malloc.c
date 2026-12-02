@@ -96,6 +96,7 @@ malloc(size_t Size)
 		RetVal  = NULL;
 		errno   = ENOMEM;
 		DEBUG((DEBUG_ERROR, "\nERROR malloc: Size overflow\n"));
+		return NULL;
 	}
 
 	NodeSize = (UINTN)(Size + sizeof(CPOOL_HEAD));
@@ -167,23 +168,17 @@ free(void *Ptr)
 {
 	CPOOL_HEAD   *Head;
 
+	if(Ptr == NULL) return;
 	Head = BASE_CR(Ptr, CPOOL_HEAD, Data);
-	assert(Head != NULL);
-	DEBUG((DEBUG_POOL, "free(%p): Head: %p\n", Ptr, Head));
-
-	if(Ptr != NULL) {
-		if (Head->Signature == CPOOL_HEAD_SIGNATURE) {
-			(void) RemoveEntryList((LIST_ENTRY *)Head);   // Remove this node from the malloc pool
-			(void) gBS->FreePool (Head);                  // Now free the associated memory
-		}
-		else {
-			errno = EFAULT;
-			DEBUG((DEBUG_ERROR, "ERROR free(0x%p): Signature is 0x%8X, expected 0x%8X\n",
-				Ptr, Head->Signature, CPOOL_HEAD_SIGNATURE));
-			abort();
-		}
+	if (Head->Signature != CPOOL_HEAD_SIGNATURE) {
+		errno = EFAULT;
+		DEBUG((DEBUG_ERROR, "ERROR free(0x%p): Signature is 0x%8X, expected 0x%8X\n",
+			Ptr, Head->Signature, CPOOL_HEAD_SIGNATURE));
+		return;
 	}
-	DEBUG((DEBUG_POOL, "free Done\n"));
+	Head->Signature = 0;
+	(void) RemoveEntryList((LIST_ENTRY *)Head);
+	(void) gBS->FreePool (Head);
 }
 
 /** The realloc function changes the size of the object pointed to by Ptr to
@@ -234,35 +229,29 @@ realloc(void *Ptr, size_t ReqSize)
 	void       *RetVal = NULL;
 	CPOOL_HEAD *Head    = NULL;
 	size_t      OldSize = 0;
-	size_t      NewSize;
 	size_t      NumCpy;
 
-	// Find out the size of the OLD memory region
 	if( Ptr != NULL) {
 		Head = BASE_CR (Ptr, CPOOL_HEAD, Data);
-		assert(Head != NULL);
 		if (Head->Signature != CPOOL_HEAD_SIGNATURE) {
 			errno = EFAULT;
 			DEBUG((DEBUG_ERROR, "ERROR realloc(0x%p): Signature is 0x%8X, expected 0x%8X\n",
 				Ptr, Head->Signature, CPOOL_HEAD_SIGNATURE));
 			return NULL;
 		}
-		OldSize = (size_t)Head->Size;
+		OldSize = (size_t)Head->Size - sizeof(CPOOL_HEAD);
 	}
 
-	// At this point, Ptr is either NULL or a valid pointer to an allocated space
-	NewSize = (size_t)(ReqSize + (sizeof(CPOOL_HEAD)));
-
 	if( ReqSize > 0) {
-		RetVal = malloc(NewSize); // Get the NEW memory region
-		if( Ptr != NULL) {          // If there is an OLD region...
-			if( RetVal != NULL) {     // and the NEW region was successfully allocated
+		RetVal = malloc(ReqSize);
+		if( Ptr != NULL) {
+			if( RetVal != NULL) {
 				NumCpy = OldSize;
-				if( OldSize > NewSize) {
-					NumCpy = NewSize;
+				if( NumCpy > ReqSize) {
+					NumCpy = ReqSize;
 				}
-				(VOID)CopyMem( RetVal, Ptr, NumCpy);  // Copy old data to the new region.
-				free( Ptr);                           // and reclaim the old region.
+				(VOID)CopyMem( RetVal, Ptr, NumCpy);
+				free( Ptr);
 			}
 			else {
 				errno = ENOMEM;
@@ -270,10 +259,7 @@ realloc(void *Ptr, size_t ReqSize)
 		}
 	}
 	else {
-		free( Ptr);                           // Reclaim the old region.
+		free( Ptr);
 	}
-	DEBUG((DEBUG_POOL, "0x%p = realloc(%p, %d): Head: %p NewSz: %d\n",
-		RetVal, Ptr, ReqSize, Head, NewSize));
-
 	return RetVal;
 }
