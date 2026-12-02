@@ -21,7 +21,7 @@
   # RELEASE by default filters everything except DEBUG_ERROR. Keep all levels
   # so the framebuffer serial lib paints progress text on the Infinix panel.
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0f
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000007
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000002
 
   # 500 ms per printed line keeps the single ASSERT line on screen.
   gSprdTokenSpaceGuid.PcdMipiFrameBufferDelay|0

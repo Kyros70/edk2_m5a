@@ -27,7 +27,6 @@
 
 [Sources]
   DxeMain.h
-  FbTrace.c
   SectionExtraction/CoreSectionExtraction.c
   Image/Image.c
   Image/Image.h
@@ -74,7 +73,6 @@
   MdeModulePkg/MdeModulePkg.dec
 
 [LibraryClasses]
-  SerialPortLib
   BaseMemoryLib
   CacheMaintenanceLib
   UefiDecompressLib

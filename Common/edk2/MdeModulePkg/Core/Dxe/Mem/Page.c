@@ -11,60 +11,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "HeapGuard.h"
 #include <Pi/PrePiDxeCis.h>
 
-STATIC
-VOID
-FbMarkRow4 (
-  IN UINTN   Index,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Base;
-  UINTN            X;
-  UINTN            Y;
-  UINT64           Addr;
-
-  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1380 * 720 + 16 + Index * 48) * 4);
-  for (Y = 0; Y < 32; Y++) {
-    for (X = 0; X < 32; X++) {
-      Base[Y * 720 + X] = Color;
-    }
-
-    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
-      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
-    }
-  }
-
-  __asm__ volatile ("dsb sy" : : : "memory");
-}
-
-extern VOID FbLog (CONST CHAR8 *, UINT64);
-
-STATIC
-VOID
-FbMarkRow3 (
-  IN UINTN   Index,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Base;
-  UINTN            X;
-  UINTN            Y;
-  UINT64           Addr;
-
-  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1440 * 720 + 16 + Index * 48) * 4);
-  for (Y = 0; Y < 32; Y++) {
-    for (X = 0; X < 32; X++) {
-      Base[Y * 720 + X] = Color;
-    }
-
-    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
-      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
-    }
-  }
-
-  __asm__ volatile ("dsb sy" : : : "memory");
-}
-
 //
 // Entry for tracking the memory regions for each memory type to coalesce similar memory types
 //
@@ -243,7 +189,6 @@ CoreAddRange (
   //
   // Memory map being altered so updated key
   //
-  FbMarkRow4 (0, 0x00FFFFFF);
   mMemoryMapKey += 1;
 
   //
@@ -256,7 +201,6 @@ CoreAddRange (
   // returns and the lock is released.
   //
   CoreNotifySignalList (&gEfiEventMemoryMapChangeGuid);
-  FbMarkRow4 (1, 0x00FFFF00);
 
   //
   // Look for adjoining memory descriptor
@@ -292,7 +236,6 @@ CoreAddRange (
   // Add descriptor
   //
 
-  FbMarkRow4 (2, 0x0000FFFF);
   mMapStack[mMapDepth].Signature    = MEMORY_MAP_SIGNATURE;
   mMapStack[mMapDepth].FromPages    = FALSE;
   mMapStack[mMapDepth].Type         = Type;
@@ -303,7 +246,6 @@ CoreAddRange (
   InsertTailList (&gMemoryMap, &mMapStack[mMapDepth].Link);
 
   mMapDepth += 1;
-  FbMarkRow4 (3, 0x0000FF00);
   ASSERT (mMapDepth < MAX_MAP_DEPTH);
 
   return;
@@ -626,13 +568,10 @@ CoreAddMemoryDescriptor (
   }
 
   CoreAcquireMemoryLock ();
-  FbMarkRow3 (0, 0x00FFFFFF);
   End = Start + LShiftU64 (NumberOfPages, EFI_PAGE_SHIFT) - 1;
   CoreAddRange (Type, Start, End, Attribute);
-  FbMarkRow3 (1, 0x00FFFF00);
   CoreFreeMemoryMapStack ();
   CoreReleaseMemoryLock ();
-  FbMarkRow3 (2, 0x0000FFFF);
 
   ApplyMemoryProtectionPolicy (
     EfiMaxMemoryType,
@@ -644,7 +583,6 @@ CoreAddMemoryDescriptor (
   //
   // If Loading Module At Fixed Address feature is enabled. try to allocate memory with Runtime code & Boot time code type
   //
-  FbMarkRow3 (3, 0x0000FF00);
   if (PcdGet64 (PcdLoadModuleAtFixAddressEnable) != 0) {
     CoreLoadingFixedAddressHook ();
   }
@@ -659,7 +597,6 @@ CoreAddMemoryDescriptor (
   //
   // Loop through each memory type in the order specified by the gMemoryTypeInformation[] array
   //
-  FbMarkRow3 (4, 0x00FF00FF);
   for (Index = 0; gMemoryTypeInformation[Index].Type != EfiMaxMemoryType; Index++) {
     //
     // Make sure the memory type in the gMemoryTypeInformation[] array is valid
@@ -729,7 +666,6 @@ CoreAddMemoryDescriptor (
   // those memory areas can be freed for future allocations, and all future memory
   // allocations can occur within their respective bins
   //
-  FbMarkRow3 (5, 0x00FF0000);
   for (Index = 0; gMemoryTypeInformation[Index].Type != EfiMaxMemoryType; Index++) {
     //
     // Make sure the memory type in the gMemoryTypeInformation[] array is valid
@@ -767,7 +703,6 @@ CoreAddMemoryDescriptor (
   }
 
   mMemoryTypeInformationInitialized = TRUE;
-  FbMarkRow3 (6, 0x000000FF);
 }
 
 /**
@@ -1106,15 +1041,6 @@ CoreFindFreePagesI (
   UINT64      DescNumberOfBytes;
   LIST_ENTRY  *Link;
   MEMORY_MAP  *Entry;
-
-  STATIC UINTN  mFbFfpCnt;
-
-  if (mFbFfpCnt++ < 4) {
-    FbLog ("FFP.MAX", MaxAddress);
-    FbLog ("FFP.MIN", MinAddress);
-    FbLog ("FFP.PGS", NumberOfPages);
-    FbLog ("FFP.TYP", (UINT64)NewType);
-  }
 
   if ((MaxAddress < EFI_PAGE_MASK) || (NumberOfPages == 0)) {
     return 0;
@@ -2140,29 +2066,6 @@ Done:
   @return The allocated memory, or NULL
 
 **/
-STATIC
-VOID
-FbDumpMemMap (
-  VOID
-  )
-{
-  LIST_ENTRY  *L;
-  MEMORY_MAP  *E;
-  UINTN       N;
-
-  N = 0;
-  for (L = gMemoryMap.ForwardLink; (L != &gMemoryMap) && (N < 8); L = L->ForwardLink, N++) {
-    E = CR (L, MEMORY_MAP, Link, MEMORY_MAP_SIGNATURE);
-    FbLog ("MM.START", E->Start);
-    FbLog ("MM.END", E->End);
-    FbLog ("MM.TYPE", (UINT64)E->Type);
-    FbLog ("MM.ATTR", E->Attribute);
-  }
-
-  FbLog ("MM.COUNT", N);
-}
-
-
 VOID *
 CoreAllocatePoolPages (
   IN EFI_MEMORY_TYPE  PoolType,
@@ -2189,7 +2092,6 @@ CoreAllocatePoolPages (
   //
   if (Start == 0) {
     DEBUG ((DEBUG_ERROR | DEBUG_PAGE, "AllocatePoolPages: failed to allocate %d pages\n", (UINT32)NumberOfPages));
-    FbDumpMemMap ();
   } else {
     if (NeedGuard) {
       CoreConvertPagesWithGuard (Start, NumberOfPages, PoolType);

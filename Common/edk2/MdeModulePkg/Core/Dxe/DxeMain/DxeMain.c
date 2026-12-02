@@ -8,32 +8,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include "DxeMain.h"
 
-STATIC
-VOID
-FbMark (
-  IN UINTN   Index,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Base;
-  UINTN            X;
-  UINTN            Y;
-  UINT64           Addr;
-
-  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1560 * 720 + 16 + Index * 48) * 4);
-  for (Y = 0; Y < 32; Y++) {
-    for (X = 0; X < 32; X++) {
-      Base[Y * 720 + X] = Color;
-    }
-
-    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
-      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
-    }
-  }
-
-  __asm__ volatile ("dsb sy" : : : "memory");
-}
-
 //
 // Print a short checkpoint only when a call is about to assert, so the
 // failing site is readable even in a RELEASE framebuffer build.
@@ -306,18 +280,12 @@ DxeMain (
   //
   // Initialize Debug Agent to support source level debug in DXE phase
   //
-  FbMark (3, 0x0000FF00);
-  DEBUG ((DEBUG_ERROR, "DXE0 main\n"));
-  FbMark (4, 0x00FF00FF);
   InitializeDebugAgent (DEBUG_AGENT_INIT_DXE_CORE, HobStart, NULL);
-  FbMark (5, 0x00FF0000);
 
   //
   // Initialize Memory Services
   //
   CoreInitializeMemoryServices (&HobStart, &MemoryBaseAddress, &MemoryLength);
-  FbMark (6, 0x00FF00FF);
-  DEBUG ((DEBUG_ERROR, "DXE1 mem\n"));
 
   MemoryProfileInit (HobStart);
 
@@ -337,8 +305,6 @@ DxeMain (
   // Start the Image Services.
   //
   Status = CoreInitializeImageServices (HobStart);
-  FbMark (7, 0x00FF0000);
-  DEBUG ((DEBUG_ERROR, "DXE2 img\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
 
@@ -346,8 +312,6 @@ DxeMain (
   // Initialize the Global Coherency Domain Services
   //
   Status = CoreInitializeGcdServices (&HobStart, MemoryBaseAddress, MemoryLength);
-  FbMark (8, 0x000000FF);
-  DEBUG ((DEBUG_ERROR, "DXE3 gcd\n"));
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
 
@@ -502,8 +466,6 @@ DxeMain (
   //
   // Initialize the Event Services
   //
-  FbMark (9, 0x00FF8000);
-  DEBUG ((DEBUG_ERROR, "DXE4 event\n"));
   Status = CoreInitializeEventServices ();
   DXE_STATUS_CHECKPOINT (Status);
   ASSERT_EFI_ERROR (Status);
@@ -591,8 +553,6 @@ DxeMain (
   //
   // Invoke the DXE Dispatcher
   //
-  FbMark (10, 0x00FFFFFF);
-  DEBUG ((DEBUG_ERROR, "DXE5 dispatch\n"));
   CoreDispatcher ();
 
   //

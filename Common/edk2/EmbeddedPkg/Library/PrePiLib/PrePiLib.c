@@ -8,32 +8,6 @@
 
 #include <PrePi.h>
 
-STATIC
-VOID
-FbMark (
-  IN UINTN   Index,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Base;
-  UINTN            X;
-  UINTN            Y;
-  UINT64           Addr;
-
-  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1560 * 720 + 16 + Index * 48) * 4);
-  for (Y = 0; Y < 32; Y++) {
-    for (X = 0; X < 32; X++) {
-      Base[Y * 720 + X] = Color;
-    }
-
-    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
-      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
-    }
-  }
-
-  __asm__ volatile ("dsb sy" : : : "memory");
-}
-
 //
 // Hack to work in NT32
 //
@@ -176,7 +150,6 @@ LoadDxeCoreFromFfsFile (
 
   DEBUG ((DEBUG_INFO | DEBUG_LOAD, "Loading DxeCore at 0x%10p EntryPoint=0x%10p\n", (VOID *)(UINTN)ImageAddress, (VOID *)(UINTN)EntryPoint));
 
-  FbMark (0, 0x00FFFFFF);
   Hob = GetHobList ();
   if (StackSize == 0) {
     // User the current stack
@@ -200,9 +173,7 @@ LoadDxeCoreFromFfsFile (
     // Update the contents of BSP stack HOB to reflect the real stack info passed to DxeCore.
     //
     UpdateStackHob ((EFI_PHYSICAL_ADDRESS)(UINTN)BaseOfStack, StackSize);
-  FbMark (1, 0x00FFFF00);
 
-  FbMark (2, 0x0000FFFF);
     SwitchStack (
       (SWITCH_STACK_ENTRY_POINT)(UINTN)EntryPoint,
       Hob,

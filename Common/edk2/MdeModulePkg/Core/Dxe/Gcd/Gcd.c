@@ -14,34 +14,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Gcd.h"
 #include "Mem/HeapGuard.h"
 
-extern VOID FbLog (CONST CHAR8 *, UINT64);
-
-STATIC
-VOID
-FbMarkRow (
-  IN UINTN   Index,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Base;
-  UINTN            X;
-  UINTN            Y;
-  UINT64           Addr;
-
-  Base = (volatile UINT32 *)(0x9E000000ULL + ((UINT64)1500 * 720 + 16 + Index * 48) * 4);
-  for (Y = 0; Y < 32; Y++) {
-    for (X = 0; X < 32; X++) {
-      Base[Y * 720 + X] = Color;
-    }
-
-    for (Addr = (UINT64)(UINTN)&Base[Y * 720]; Addr < (UINT64)(UINTN)&Base[Y * 720 + 32]; Addr += 64) {
-      __asm__ volatile ("dc civac, %0" : : "r" (Addr) : "memory");
-    }
-  }
-
-  __asm__ volatile ("dsb sy" : : : "memory");
-}
-
 #define MINIMUM_INITIAL_MEMORY_SIZE  0x10000
 
 #define MEMORY_ATTRIBUTE_MASK  (EFI_RESOURCE_ATTRIBUTE_PRESENT             |        \
@@ -2281,7 +2253,6 @@ CoreInitializeMemoryServices (
   // Point at the first HOB.  This must be the PHIT HOB.
   //
   Hob.Raw = *HobStart;
-  FbMarkRow (0, 0x00FFFFFF);
   ASSERT (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_HANDOFF);
 
   //
@@ -2289,7 +2260,6 @@ CoreInitializeMemoryServices (
   // Also fill in the memory services into the EFI Boot Services Table
   //
   CoreInitializePool ();
-  FbMarkRow (1, 0x00FFFF00);
 
   //
   // Initialize Local Variables
@@ -2406,7 +2376,6 @@ CoreInitializeMemoryServices (
   //
   // Assert if a resource descriptor HOB for the memory region described by the PHIT was not found
   //
-  FbMarkRow (2, 0x0000FFFF);
   ASSERT (Found);
 
   //
@@ -2486,7 +2455,6 @@ CoreInitializeMemoryServices (
   //
   // If no memory regions are found that are big enough to initialize the DXE core, then ASSERT().
   //
-  FbMarkRow (3, 0x0000FF00);
   ASSERT (Length >= MinimalMemorySizeNeeded);
 
   //
@@ -2501,11 +2469,6 @@ CoreInitializeMemoryServices (
   //
   // Declare the very first memory region, so the EFI Memory Services are available.
   //
-  FbLog ("BASE", BaseAddress);
-  FbLog ("LEN", Length);
-  FbLog ("MINSZ", MinimalMemorySizeNeeded);
-  FbLog ("CAPS", Capabilities);
-  FbMarkRow (4, 0x00FF00FF);
   CoreAddMemoryDescriptor (
     EfiConventionalMemory,
     BaseAddress,
