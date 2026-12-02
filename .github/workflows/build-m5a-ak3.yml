@@ -2,6 +2,9 @@ name: Build M5A UEFI (AnyKernel3 zip)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/simpleinit-heap-trace
 
 env:
   CLANG38_BIN: /usr/bin/
