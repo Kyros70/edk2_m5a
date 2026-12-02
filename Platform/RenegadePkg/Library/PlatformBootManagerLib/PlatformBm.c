@@ -12,6 +12,7 @@
 
 #include <Guid/EventGroup.h>
 #include <Guid/GlobalVariable.h>
+#include <Library/PrintLib.h>
 #include <Guid/SerialPortLibVendor.h>
 #include <Guid/TtyTerm.h>
 #include <IndustryStandard/Pci22.h>
