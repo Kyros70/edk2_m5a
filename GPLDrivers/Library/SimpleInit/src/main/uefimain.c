@@ -117,6 +117,6 @@ EFI_STATUS EFIAPI UefiMain(IN EFI_HANDLE ih,IN EFI_SYSTEM_TABLE*st){
 		main_retval=post_main();
 	si_log("[SI] UefiMain returning %d\n",main_retval);
 	gBS->Stall(15000000);
-	return main_retval;
+	return main_retval==0?EFI_SUCCESS:EFI_ABORTED;
 }
 #endif
