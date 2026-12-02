@@ -147,14 +147,8 @@ ScanTimerHandler (
   volDown = mGpio->Get (GPIO_KEY_VOLDOWN);
   power   = mGpio->Get (GPIO_KEY_POWER);
 
-  /*
-   * Polarity confirmed from the running Linux gpio-keys node:
-   *   Vol+  : sprd-gpio 7, active low
-   *   Vol-  : sc27xx-eic 4, active high
-   *   Power : sc27xx-eic 1, active low
-   */
-  volUp   = !volUp;
-  // Vol- is active high: keep the raw level.
+  /* Vol+ active high (raw), Vol- active low, Power active low. */
+  volDown = !volDown;
   power   = !power;
 
   {
