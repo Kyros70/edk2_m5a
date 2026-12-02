@@ -11,6 +11,12 @@
 
 #include <Uefi.h>
 
+BOOLEAN
+AdiReadChecked (
+  UINT16 Reg,
+  UINT16 *Out
+  );
+
 UINT16
 AdiRead (
   UINT16 Reg

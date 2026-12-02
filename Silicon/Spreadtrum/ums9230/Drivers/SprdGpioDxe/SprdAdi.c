@@ -18,18 +18,39 @@
 #define REG_ADI_RD_DATA     0x2C
 #define BIT_RD_BUSY         BIT31
 
-STATIC
-UINT32
-AdiReadRaw (
-  UINT32 Addr
+#define ADI_READ_TRIES      3
+#define ADI_READ_SPIN       20000
+
+BOOLEAN
+AdiReadChecked (
+  UINT16 Reg,
+  UINT16 *Out
   )
 {
-  MmioWrite32 (ADI_BASE + REG_ADI_RD_CMD, Addr);
+  UINT32 Paddr = ADI_BASE + ADI_CHANNEL_OFFSET + Reg;
+  UINT32 Val;
+  UINT32 Try;
+  UINT32 Spin;
 
-  while (MmioRead32 (ADI_BASE + REG_ADI_RD_DATA) & BIT_RD_BUSY)
-    ;
-
-  return MmioRead32 (ADI_BASE + REG_ADI_RD_DATA);
+  for (Try = 0; Try < ADI_READ_TRIES; Try++) {
+    MmioWrite32 (ADI_BASE + REG_ADI_RD_CMD, Paddr);
+    for (Spin = 0; Spin < ADI_READ_SPIN; Spin++) {
+      Val = MmioRead32 (ADI_BASE + REG_ADI_RD_DATA);
+      if ((Val & BIT_RD_BUSY) == 0) {
+        break;
+      }
+    }
+    if (Spin == ADI_READ_SPIN) {
+      continue;
+    }
+    /* bits 30:16 echo the register address (word index) */
+    if (((Val >> 16) & 0x7FFF) != ((Paddr & 0x1FFFF) >> 2)) {
+      continue;
+    }
+    *Out = (UINT16)(Val & 0xFFFF);
+    return TRUE;
+  }
+  return FALSE;
 }
 
 UINT16
@@ -37,10 +58,10 @@ AdiRead (
   UINT16 Reg
   )
 {
-  UINT32 Data;
+  UINT16 V = 0;
 
-  Data = AdiReadRaw (Reg);
-  return (UINT16)(Data & 0xFFFF);
+  AdiReadChecked (Reg, &V);
+  return V;
 }
 
 VOID
