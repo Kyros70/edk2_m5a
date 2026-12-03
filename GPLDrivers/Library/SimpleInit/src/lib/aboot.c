@@ -65,6 +65,26 @@ typedef struct aboot_image{
 }aboot_image;
 
 
+static void abootimg_fix_v34_header(aboot_header*h,const void*raw){
+	const uint8_t*p=raw;
+	uint32_t ver=0;
+	memcpy(&ver,p+40,sizeof(ver));
+	if(ver<3||ver>4)return;
+	memcpy(&h->kernel_size,p+8,sizeof(uint32_t));
+	memcpy(&h->ramdisk_size,p+12,sizeof(uint32_t));
+	memcpy(&h->os_version,p+16,sizeof(uint32_t));
+	h->kernel_address=0;
+	h->ramdisk_address=0;
+	h->second_size=0;
+	h->second_address=0;
+	h->tags_address=0;
+	h->page_size=4096;
+	h->unused=ver;
+	memset(h->name,0,sizeof(h->name));
+	memcpy(h->cmdline,p+44,sizeof(h->cmdline));
+	h->cmdline[sizeof(h->cmdline)-1]=0;
+}
+
 bool abootimg_check_page(size_t p){
 	if(p<=sizeof(aboot_header))return false;
 	if((p&(p-1)))return false;
@@ -160,6 +180,7 @@ aboot_image*abootimg_load_from_memory(void*file,size_t len){
 	if(!img)goto fail;
 	if(len<=sizeof(aboot_header))goto fail;
 	memcpy(&img->head,file,sizeof(aboot_header));
+	abootimg_fix_v34_header(&img->head,file);
 	if(len<abootimg_get_image_size(img))goto fail;
 	if(!parse_image(img,file,len))goto fail;
 	return img;
@@ -270,6 +291,7 @@ aboot_image*abootimg_load_from_blockio(EFI_BLOCK_IO_PROTOCOL*bio){
 	if(!(cont=AllocateZeroPool(size)))goto fail;
 	if(EFI_ERROR(bio->ReadBlocks(bio,mid,0,size,cont)))goto fail;
 	CopyMem(&img->head,cont,sizeof(aboot_header));
+	abootimg_fix_v34_header(&img->head,cont);
 	FreePool(cont);
 	cont=NULL;
 	if(!abootimg_check_header(img))goto fail;

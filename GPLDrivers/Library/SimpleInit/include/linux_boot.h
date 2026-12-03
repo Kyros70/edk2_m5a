@@ -111,10 +111,12 @@ typedef struct linux_config{
 	bool pass_kfdt_dtb:1;
 	bool use_kfdt_ramdisk_kernel:1;
 	bool use_kfdt_ramdisk_abootimg:1;
+	bool vendor_boot_all:1;
 	linux_load_from kernel;
 	linux_load_from dtb;
 	linux_load_from abootimg;
 	list*initrd;
+	list*vendor_bootimg;
 	list*dtbo;
 	linux_mem_region memory[8];
 	linux_screen_info screen;
@@ -129,7 +131,7 @@ typedef struct linux_config{
 	char tag[256];
 	char cmdline[
 		PATH_MAX*2-
-		(sizeof(void*)*15)-
+		(sizeof(void*)*16)-
 		(sizeof(int64_t)*2)-
 		(sizeof(char)*256)-
 		(sizeof(linux_screen_info))-

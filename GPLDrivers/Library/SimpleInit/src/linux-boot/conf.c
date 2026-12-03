@@ -151,6 +151,14 @@ linux_config*linux_config_new_from_confd(const char*key){
 	confd_get_sstring_base(key,"cmdline",NULL,cfg->cmdline,sizeof(cfg->cmdline));
 	get_from_confd(&cfg->abootimg,key,"abootimg");
 	get_from_confd(&cfg->kernel,key,"kernel");
+	get_multi_from_confd(&cfg->vendor_bootimg,key,"vendor_bootimg");
+	{
+		char*vbr=confd_get_string_base(key,"vendor_boot_ramdisk",NULL);
+		if(vbr){
+			cfg->vendor_boot_all=(strcmp(vbr,"all")==0);
+			free(vbr);
+		}
+	}
 	get_multi_from_confd(&cfg->initrd,key,"initrd");
 	get_multi_from_confd(&cfg->dtbo,key,"dtbo");
 	get_from_confd(&cfg->dtb,key,"dtb");
