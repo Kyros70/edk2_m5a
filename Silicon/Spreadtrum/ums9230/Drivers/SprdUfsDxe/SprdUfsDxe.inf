@@ -1,0 +1,31 @@
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = SprdUfsDxe
+  FILE_GUID                      = 5C0E9B7A-2D34-4E6F-A1B8-7D3C9E2F4A51
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SprdUfsEntry
+
+[Sources]
+  SprdUfsDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  MemoryAllocationLib
+  BaseMemoryLib
+  BaseLib
+  IoLib
+  DebugLib
+  CacheMaintenanceLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+
+[Depex]
+  TRUE
