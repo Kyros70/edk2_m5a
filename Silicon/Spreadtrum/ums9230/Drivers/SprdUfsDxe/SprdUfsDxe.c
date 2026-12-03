@@ -193,6 +193,9 @@ UfsScsi (
     if (S != EFI_NOT_READY) {
       return S;                                 // success or hard error
     }
+    if (mSense[0] == 5) {
+      return EFI_DEVICE_ERROR;                  // illegal request, retrying cannot help
+    }
     gBS->Stall (20000);                         // unit attention, retry
   }
   return EFI_NOT_READY;
@@ -278,24 +281,10 @@ UfsReadBlocks (
 
   while (Blocks != 0) {
     Chunk = (Blocks > MaxChunk) ? MaxChunk : Blocks;
-    ZeroMem (Cdb, sizeof (Cdb));
-    Cdb[0]  = 0x88;                             // READ(16)
-    Cdb[2]  = (UINT8)(Lba >> 56);
-    Cdb[3]  = (UINT8)(Lba >> 48);
-    Cdb[4]  = (UINT8)(Lba >> 40);
-    Cdb[5]  = (UINT8)(Lba >> 32);
-    Cdb[6]  = (UINT8)(Lba >> 24);
-    Cdb[7]  = (UINT8)(Lba >> 16);
-    Cdb[8]  = (UINT8)(Lba >> 8);
-    Cdb[9]  = (UINT8)Lba;
-    Cdb[10] = (UINT8)(Chunk >> 24);
-    Cdb[11] = (UINT8)(Chunk >> 16);
-    Cdb[12] = (UINT8)(Chunk >> 8);
-    Cdb[13] = (UINT8)Chunk;
-    S = UfsScsi (L->Lun, Cdb, 16, 2, B, (UINT32)(Chunk * L->Bs));
-    if (EFI_ERROR (S) && Lba <= 0xFFFFFFFFULL && Chunk <= 0xFFFF) {
+    S = EFI_UNSUPPORTED;
+    if (Lba <= 0xFFFFFFFFULL && Chunk <= 0xFFFF) {
       ZeroMem (Cdb, sizeof (Cdb));
-      Cdb[0] = 0x28;
+      Cdb[0] = 0x28;                            // READ(10)
       Cdb[2] = (UINT8)(Lba >> 24);
       Cdb[3] = (UINT8)(Lba >> 16);
       Cdb[4] = (UINT8)(Lba >> 8);
@@ -303,6 +292,23 @@ UfsReadBlocks (
       Cdb[7] = (UINT8)(Chunk >> 8);
       Cdb[8] = (UINT8)Chunk;
       S = UfsScsi (L->Lun, Cdb, 10, 2, B, (UINT32)(Chunk * L->Bs));
+    }
+    if (EFI_ERROR (S)) {
+      ZeroMem (Cdb, sizeof (Cdb));
+      Cdb[0]  = 0x88;                           // READ(16)
+      Cdb[2]  = (UINT8)(Lba >> 56);
+      Cdb[3]  = (UINT8)(Lba >> 48);
+      Cdb[4]  = (UINT8)(Lba >> 40);
+      Cdb[5]  = (UINT8)(Lba >> 32);
+      Cdb[6]  = (UINT8)(Lba >> 24);
+      Cdb[7]  = (UINT8)(Lba >> 16);
+      Cdb[8]  = (UINT8)(Lba >> 8);
+      Cdb[9]  = (UINT8)Lba;
+      Cdb[10] = (UINT8)(Chunk >> 24);
+      Cdb[11] = (UINT8)(Chunk >> 16);
+      Cdb[12] = (UINT8)(Chunk >> 8);
+      Cdb[13] = (UINT8)Chunk;
+      S = UfsScsi (L->Lun, Cdb, 16, 2, B, (UINT32)(Chunk * L->Bs));
     }
     if (EFI_ERROR (S)) {
       return S;
