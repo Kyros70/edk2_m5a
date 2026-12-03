@@ -31,6 +31,8 @@
 #include <Protocol/EsrtManagement.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/LoadedImage.h>
+#include <Protocol/BlockIo.h>
+#include <Protocol/PartitionInfo.h>
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
@@ -725,6 +727,43 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
     SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
     PlatformPromoteBootOption (SiNum);
     UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
+    EfiBootManagerConnectAll ();
+    {
+      EFI_HANDLE                   *Hs = NULL;
+      UINTN                        Hn = 0;
+      UINTN                        Hi;
+      UINTN                        Phys = 0;
+      UINTN                        Parts = 0;
+      EFI_BLOCK_IO_PROTOCOL        *Bio;
+      EFI_PARTITION_INFO_PROTOCOL  *Pi;
+
+      if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Hn, &Hs))) {
+        for (Hi = 0; Hi < Hn; Hi++) {
+          if (EFI_ERROR (gBS->HandleProtocol (Hs[Hi], &gEfiBlockIoProtocolGuid, (VOID **)&Bio))) {
+            continue;
+          }
+          if (!Bio->Media->LogicalPartition) {
+            Phys++;
+            Print (L"[BLK] disk %lu MB bs=%u ro=%d\n",
+                   MultU64x32 (Bio->Media->LastBlock + 1, Bio->Media->BlockSize) >> 20,
+                   Bio->Media->BlockSize, Bio->Media->ReadOnly);
+          } else {
+            Parts++;
+            if (!EFI_ERROR (gBS->HandleProtocol (Hs[Hi], &gEfiPartitionInfoProtocolGuid, (VOID **)&Pi)) &&
+                Pi->Type == PARTITION_TYPE_GPT &&
+                (StrStr (Pi->Info.Gpt.PartitionName, L"boot_a") != NULL ||
+                 StrStr (Pi->Info.Gpt.PartitionName, L"dtb_a") != NULL ||
+                 StrStr (Pi->Info.Gpt.PartitionName, L"dtbo_a") != NULL)) {
+              Print (L"[BLK]   part %s %lu KB\n", Pi->Info.Gpt.PartitionName,
+                     MultU64x32 (Bio->Media->LastBlock + 1, Bio->Media->BlockSize) >> 10);
+            }
+          }
+        }
+        FreePool (Hs);
+      }
+      Print (L"[BLK] %u disk(s), %u partition(s)\n", Phys, Parts);
+      gBS->Stall (8000000);
+    }
     Print (L"\nStarting Simple Init (%s)...\n", SiVar);
     if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
       EfiBootManagerBoot (&SiOpt);
