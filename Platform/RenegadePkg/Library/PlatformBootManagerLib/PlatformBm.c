@@ -781,6 +781,10 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
 
     if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
       EfiBootManagerBoot (&SiOpt);
+      if (EFI_ERROR (SiOpt.Status)) {
+        Print (L"\nSimple Init failed to start: %r\n", SiOpt.Status);
+        gBS->Stall (10000000);
+      }
       if (SiDiag) {
         Print (L"\nSimple Init returned: %r\n", SiOpt.Status);
       }

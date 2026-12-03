@@ -104,6 +104,7 @@ static int post_main(){
 
 // simple-init uefi entry point
 EFI_STATUS EFIAPI UefiMain(IN EFI_HANDLE ih,IN EFI_SYSTEM_TABLE*st){
+	gBS->SetWatchdogTimer(0,0,0,NULL);/* BDS arms a 5 min watchdog for boot options: disable it */
 	REPORT_STATUS_CODE(EFI_PROGRESS_CODE,(EFI_SOFTWARE_DXE_BS_DRIVER|EFI_SW_PC_USER_SETUP));
 
 	EfiBootManagerConnectAll();
