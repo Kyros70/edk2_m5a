@@ -747,6 +747,18 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
             Print (L"[BLK] disk %lu MB bs=%u ro=%d\n",
                    MultU64x32 (Bio->Media->LastBlock + 1, Bio->Media->BlockSize) >> 20,
                    Bio->Media->BlockSize, Bio->Media->ReadOnly);
+            if (Bio->Media->BlockSize >= 512 && Bio->Media->BlockSize <= 8192 && Bio->Media->LastBlock >= 1) {
+              UINT8       *Sec;
+              EFI_STATUS  Rs;
+
+              Sec = AllocateZeroPool (Bio->Media->BlockSize);
+              if (Sec != NULL) {
+                Rs = Bio->ReadBlocks (Bio, Bio->Media->MediaId, 1, Bio->Media->BlockSize, Sec);
+                Print (L"[BLK]   lba1 %r %02x%02x%02x%02x%02x%02x%02x%02x\n", Rs,
+                       Sec[0], Sec[1], Sec[2], Sec[3], Sec[4], Sec[5], Sec[6], Sec[7]);
+                FreePool (Sec);
+              }
+            }
           } else {
             Parts++;
             if (!EFI_ERROR (gBS->HandleProtocol (Hs[Hi], &gEfiPartitionInfoProtocolGuid, (VOID **)&Pi)) &&
