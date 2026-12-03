@@ -20,7 +20,6 @@ weak_decl void abort(void){
 	// FUCK YOU
 	Print(L"FATAL ERROR\n");
 	DEBUG((EFI_D_ERROR,"FATAL ERROR\n"));
-	gBS->Stall(15000000);
 	longjmp(main_exit, 0x56);
 #ifdef __GNUC__
 	__builtin_unreachable ();         // Keep GCC happy

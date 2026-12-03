@@ -43,7 +43,6 @@ void si_log(const char*fmt,...){
 	if(si_len+l+1<sizeof(si_buf)){CopyMem(si_buf+si_len,line,l);si_len+=l;si_buf[si_len]=0;}
 	EFI_GUID g={0x5a1c0de1,0x0b0b,0x4c4c,{0x9d,0x11,0x22,0x33,0x44,0x55,0x66,0x77}};
 	gRT->SetVariable(L"SimpleInitLog",&g,EFI_VARIABLE_BOOTSERVICE_ACCESS,si_len+1,si_buf);
-	AsciiPrint("%a",line);
 }
 void si_exit_trace(int status,void*ra){
 	si_log("[SI] exit(%d) ra=%p base=%p\n",status,ra,&UefiMain);
@@ -116,7 +115,6 @@ EFI_STATUS EFIAPI UefiMain(IN EFI_HANDLE ih,IN EFI_SYSTEM_TABLE*st){
 	if(setjmp(main_exit)==0)
 		main_retval=post_main();
 	si_log("[SI] UefiMain returning %d\n",main_retval);
-	gBS->Stall(15000000);
 	return main_retval==0?EFI_SUCCESS:EFI_ABORTED;
 }
 #endif
