@@ -195,7 +195,6 @@ UfsScsi (
     }
     gBS->Stall (20000);                         // unit attention, retry
   }
-  DEBUG ((DEBUG_ERROR, "[UFS] lun %d op %02x check condition sense %x/%02x/%02x\n", Lun, Cdb[0], mSense[0], mSense[1], mSense[2]));
   return EFI_NOT_READY;
 }
 
