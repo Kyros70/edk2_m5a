@@ -1,0 +1,26 @@
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = AndroidSlotBApp
+  FILE_GUID                      = 8D41F6C3-7A0E-4B52-9E17-C3A8D5B20F64
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SlotBMain
+
+[Sources]
+  AndroidSlotBApp.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  BaseLib
+  DebugLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
