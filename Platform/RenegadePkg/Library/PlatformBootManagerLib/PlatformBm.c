@@ -716,8 +716,6 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   //
   PlatformRegisterFvBootOption(
       &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
-  PlatformRegisterFvBootOption(
-      &gAndroidSlotBFileGuid, L"Boot Android (slot B)", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
   {
     UINT16                       SiNum;
