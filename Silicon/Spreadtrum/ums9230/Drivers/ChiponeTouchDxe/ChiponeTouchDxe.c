@@ -74,6 +74,9 @@ STATIC EFI_HANDLE                   mHandle;
 STATIC UINT8                        mTx[FRAME_SIZ];
 STATIC UINT8                        mRx[FRAME_SIZ];
 STATIC UINTN                        mFailCount;
+STATIC UINTN                        mPolls;
+STATIC UINTN                        mTotalFail;
+STATIC UINTN                        mSwitches;
 STATIC BOOLEAN                      mResetDone;
 STATIC UINT16                       mReadCmd = TCS_CMD_POLL;
 STATIC UINTN                        mGoodFrames;
@@ -252,14 +255,22 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   UINT32 Y;
   BOOLEAN Down = FALSE;
 
+  if (++mPolls % 700 == 0) {
+    DEBUG ((DEBUG_ERROR, "[ChiponeTouch] irq=%d good=%d fail=%d cmd=%04x rx=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+      (UINTN)mGpio->Get (GPIO_TP_IRQ), mGoodFrames, mTotalFail, mReadCmd,
+      mRx[0], mRx[1], mRx[2], mRx[3], mRx[4], mRx[5], mRx[6], mRx[7]));
+  }
   if (mGpio->Get (GPIO_TP_IRQ)) {
     return;                             /* irq is active low */
   }
   if (!ReadFrame ()) {
     ++mFailCount;
+    ++mTotalFail;
     if (mFailCount % 25 == 0) {
       mReadCmd = (mReadCmd == TCS_CMD_POLL) ? TCS_CMD_COORD : TCS_CMD_POLL;
-      DEBUG ((DEBUG_ERROR, "[ChiponeTouch] crc fail x%d, trying cmd %04x\n", mFailCount, mReadCmd));
+      if (++mSwitches <= 3) {
+        DEBUG ((DEBUG_ERROR, "[ChiponeTouch] crc fail, trying cmd %04x\n", mReadCmd));
+      }
     }
     if (mFailCount == 100 && !mResetDone) {
       mResetDone = TRUE;
