@@ -299,6 +299,8 @@ int linux_load_from_config(linux_boot*lb){
 		tlog_error("unsupported with non-efistub boot method");
 		return -1;
 	}
+	if(lb->config->vendor_bootimg)
+		linux_boot_load_vendor_bootimg(lb);
 	if(lb->config->abootimg.enabled)
 		linux_boot_load_abootimg_config(lb);
 	if(lb->config->use_kfdt_ramdisk_abootimg)

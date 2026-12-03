@@ -87,6 +87,7 @@
   qcom.c
   uefi.c
   aboot.c
+  vendor_boot.c
   linux.c
   loader.c
   random.c

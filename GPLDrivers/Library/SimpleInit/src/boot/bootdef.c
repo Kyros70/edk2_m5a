@@ -73,6 +73,18 @@ boot_main*boot_main_func[]={
 	[BOOT_FOLDER]         = NULL,
 };
 
+#define ANDROID_CMDLINE_COMMON "androidboot.slot_suffix=_a androidboot.hardware=ums9230_1h10 androidboot.boot_devices=soc/soc:ap-apb/20200000.ufs"
+#define ANDROID_ARGS ((keyval*[]){\
+	&KV("abootimg","#android-boot"),\
+	&KV("vendor_bootimg","#android-vendor-boot"),\
+	&KV("cmdline",ANDROID_CMDLINE_COMMON" androidboot.force_normal_boot=1"),\
+	NULL})
+#define ANDROID_RECOVERY_ARGS ((keyval*[]){\
+	&KV("abootimg","#android-boot"),\
+	&KV("vendor_bootimg","#android-vendor-boot"),\
+	&KV("vendor_boot_ramdisk","all"),\
+	&KV("cmdline",ANDROID_CMDLINE_COMMON),\
+	NULL})
 #define EXTRA_ARG(val)((keyval*[]){&KV("arg",(val)),NULL})
 
 static struct initial_cfg{
@@ -108,6 +120,24 @@ static struct initial_cfg{
 			.save=false,.replace=false,
 			.show=false,.enabled=true
 		},.args=NULL
+	},{
+		.valid=true,
+		.cfg={
+			.mode=BOOT_LINUX,
+			.ident="android",
+			.desc="Android",
+			.save=false,.replace=false,
+			.show=true,.enabled=true
+		},.args=ANDROID_ARGS
+	},{
+		.valid=true,
+		.cfg={
+			.mode=BOOT_LINUX,
+			.ident="android-recovery",
+			.desc="Android Recovery",
+			.save=false,.replace=false,
+			.show=true,.enabled=true
+		},.args=ANDROID_RECOVERY_ARGS
 	},
 	#else
 	{
@@ -250,6 +280,10 @@ void boot_init_configs(void){
 	boot_scan_efi();
 	#endif
 	struct initial_cfg*c;
+	#ifdef ENABLE_UEFI
+	confd_set_string_base("locates.android-boot","by_gpt_name","boot_b");
+	confd_set_string_base("locates.android-vendor-boot","by_gpt_name","vendor_boot_b");
+	#endif
 	gui_splash_set_text(true,_("Loading builtin boot configs..."));
 	for(size_t i=0;(c=&initial_cfgs[i])->valid;i++)
 		boot_create_config(&c->cfg,c->args);
