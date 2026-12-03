@@ -20,6 +20,8 @@
   IoLib
   TimerLib
   BaseMemoryLib
+  UefiRuntimeServicesTableLib
+  PrintLib
 
 [Protocols]
   gEfiAbsolutePointerProtocolGuid

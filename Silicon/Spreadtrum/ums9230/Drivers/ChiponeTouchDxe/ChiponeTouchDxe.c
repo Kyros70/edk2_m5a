@@ -15,6 +15,8 @@
 #include <Library/IoLib.h>
 #include <Library/TimerLib.h>
 #include <Library/BaseMemoryLib.h>
+#include <Library/PrintLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Protocol/SprdGpioProtocol.h>
 
 #define SPI3_BASE        0x20150000
@@ -22,7 +24,7 @@
 #define AP_CLK_SPI3      0x20010058   /* mux[1:0], div[10:8] */
 
 #define GPIO_TP_IRQ      144
-#define GPIO_TP_RST      146
+#define GPIO_TP_RST      145   /* M5A dtbo: chipone,rst-gpio = ap_gpio 145 */
 #define TP_RES_X         720
 #define TP_RES_Y         1612
 #define SPI_SPEED_HZ     6000000
@@ -237,12 +239,32 @@ STATIC VOID ClearReadyFlag (VOID)
 
 STATIC VOID TpReset (VOID)
 {
+  /* same sequence as the stock driver: 1ms high, 10ms low, then high */
   mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
   MicroSecondDelay (1000);
   mGpio->Set (GPIO_TP_RST, FALSE);
   MicroSecondDelay (10000);
   mGpio->Set (GPIO_TP_RST, TRUE);
   MicroSecondDelay (300000);
+}
+
+STATIC UINT32 mLastNum;
+STATIC UINT32 mLastX;
+STATIC UINT32 mLastY;
+STATIC UINT32 mTouchEvents;
+STATIC UINT32 mIrqLow;
+
+STATIC VOID PublishDiag (VOID)
+{
+  STATIC CONST EFI_GUID Guid = { 0x6f2a9c14, 0x3b7d, 0x4e08, { 0xa1, 0x55, 0x90, 0xc2, 0x7e, 0x18, 0x4d, 0x33 } };
+  CHAR8  Buf[256];
+  UINTN  Len;
+
+  Len = AsciiSPrint (Buf, sizeof (Buf),
+    "irq=%d irqlow=%d good=%d fail=%d cmd=%04x num=%d x=%d y=%d touches=%d reset=%d\nrx=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+    (UINTN)mGpio->Get (GPIO_TP_IRQ), mIrqLow, mGoodFrames, mTotalFail, mReadCmd, mLastNum, mLastX, mLastY, mTouchEvents, mResetDone,
+    mRx[0], mRx[1], mRx[2], mRx[3], mRx[4], mRx[5], mRx[6], mRx[7], mRx[8], mRx[9], mRx[10], mRx[11]);
+  gRT->SetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, EFI_VARIABLE_BOOTSERVICE_ACCESS, Len + 1, Buf);
 }
 
 STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
@@ -255,6 +277,9 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   UINT32 Y;
   BOOLEAN Down = FALSE;
 
+  if (mPolls % 100 == 0) {
+    PublishDiag ();
+  }
   if (++mPolls % 700 == 0) {
     DEBUG ((DEBUG_ERROR, "[ChiponeTouch] irq=%d good=%d fail=%d cmd=%04x rx=%02x%02x%02x%02x%02x%02x%02x%02x\n",
       (UINTN)mGpio->Get (GPIO_TP_IRQ), mGoodFrames, mTotalFail, mReadCmd,
@@ -263,6 +288,7 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   if (mGpio->Get (GPIO_TP_IRQ)) {
     return;                             /* irq is active low */
   }
+  mIrqLow++;
   if (!ReadFrame ()) {
     ++mFailCount;
     ++mTotalFail;
@@ -285,6 +311,7 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   }
   ClearReadyFlag ();
   Num = mRx[1];
+  mLastNum = Num;
   if (Num > MAX_TOUCH) {
     Num = MAX_TOUCH;
   }
@@ -296,6 +323,9 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
       Y = M[3] | (M[4] << 8);
       if (X > TP_RES_X) { X = TP_RES_X; }
       if (Y > TP_RES_Y) { Y = TP_RES_Y; }
+      mLastX = X;
+      mLastY = Y;
+      mTouchEvents++;
       mState.CurrentX = X;
       mState.CurrentY = Y;
       mState.CurrentZ = 0;
@@ -358,6 +388,7 @@ ChiponeTouchEntry (
   mGpio->DirectionInput (GPIO_TP_IRQ);
   mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
   SpiHwInit ();
+  TpReset ();
 
   Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, NULL, NULL, &mWaitEvent);
   if (EFI_ERROR (Status)) {
