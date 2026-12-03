@@ -723,12 +723,14 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
     CHAR16                       SiVar[16];
     EFI_INPUT_KEY                SiKey;
     UINTN                        SiIdx;
+    BOOLEAN                      SiDiag;
 
     SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
     PlatformPromoteBootOption (SiNum);
     UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
     EfiBootManagerConnectAll ();
-    {
+    SiDiag = !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey));
+    if (SiDiag) {
       EFI_HANDLE                   *Hs = NULL;
       UINTN                        Hn = 0;
       UINTN                        Hi;
@@ -776,15 +778,17 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       Print (L"[BLK] %u disk(s), %u partition(s)\n", Phys, Parts);
       gBS->Stall (8000000);
     }
-    Print (L"\nStarting Simple Init (%s)...\n", SiVar);
+
     if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
       EfiBootManagerBoot (&SiOpt);
-      Print (L"\nSimple Init returned: %r\n", SiOpt.Status);
-      if (SiOpt.ExitDataSize != 0 && SiOpt.ExitData != NULL) {
+      if (SiDiag) {
+        Print (L"\nSimple Init returned: %r\n", SiOpt.Status);
+      }
+      if (SiDiag && SiOpt.ExitDataSize != 0 && SiOpt.ExitData != NULL) {
         Print (L"ExitData: %.*s\n", (SiOpt.ExitDataSize / sizeof (CHAR16)), SiOpt.ExitData);
       }
       EfiBootManagerFreeLoadOption (&SiOpt);
-      {
+      if (SiDiag) {
         EFI_GUID SiLogGuid = { 0x5a1c0de1, 0x0b0b, 0x4c4c, { 0x9d, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
         CHAR8    SiLog[4096];
         UINTN    SiLogSize = sizeof (SiLog) - 1;
@@ -795,15 +799,14 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
         } else {
           Print (L"\n(no Simple Init log)\n");
         }
+        for (SiIdx = 0; SiIdx < 20; SiIdx++) {
+          gBS->Stall (1000000);
+        }
+        while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey))) {
+        }
       }
-    } else {
+    } else if (SiDiag) {
       Print (L"\nCannot load option %s\n", SiVar);
-    }
-    Print (L"\nContinuing to boot options in 20 s...\n");
-    for (SiIdx = 0; SiIdx < 20; SiIdx++) {
-      gBS->Stall (1000000);
-    }
-    while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey))) {
     }
   }
 #endif
