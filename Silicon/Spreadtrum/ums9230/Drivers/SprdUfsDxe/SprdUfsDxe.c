@@ -68,6 +68,8 @@ typedef struct {
 STATIC UINT32  *mTrl;          // one TRD (32 bytes), 1 KiB aligned
 STATIC UINT8   *mUcd;          // command descriptor, 128 B aligned
 STATIC UINT8   *mBounce;
+STATIC UINT64  mMiscFirst = 1;     // first/last LBA of the 'misc' partition on LUN 0
+STATIC UINT64  mMiscLast  = 0;     // first > last => no writes allowed at all
 
 STATIC UINT32 Rd (UINT32 O) { return MmioRead32 (UFS_BASE + O); }
 STATIC VOID   Wr (UINT32 O, UINT32 V) { MmioWrite32 (UFS_BASE + O, V); }
@@ -78,8 +80,8 @@ UfsExec (
   IN  UINT8   Lun,
   IN  UINT8   *Cdb,
   IN  UINTN   CdbLen,
-  IN  UINT8   Dir,        // 0 none, 2 device-to-host
-  OUT VOID    *Data,
+  IN  UINT8   Dir,        // 0 none, 1 host-to-device, 2 device-to-host
+  IN OUT VOID *Data,
   IN  UINT32  DataLen
   )
 {
@@ -97,7 +99,7 @@ UfsExec (
 
   // Command UPIU
   U[0] = 0x01;                                  // COMMAND
-  U[1] = (Dir == 2) ? 0x40 : 0x00;              // R flag
+  U[1] = (Dir == 2) ? 0x40 : ((Dir == 1) ? 0x20 : 0x00);   // R / W flag
   U[2] = Lun;
   U[3] = 0;                                     // task tag
   U[12] = (UINT8)(DataLen >> 24);
@@ -105,6 +107,10 @@ UfsExec (
   U[14] = (UINT8)(DataLen >> 8);
   U[15] = (UINT8)DataLen;
   CopyMem (U + 16, Cdb, CdbLen);
+
+  if (Dir == 1 && DataLen != 0) {
+    CopyMem (mBounce, Data, DataLen);
+  }
 
   // PRDT (single entry)
   if (DataLen != 0) {
@@ -160,7 +166,7 @@ UfsExec (
   if (Status != 0) {
     return (Status == 0x02) ? EFI_NOT_READY : EFI_DEVICE_ERROR;
   }
-  if (DataLen != 0) {
+  if (DataLen != 0 && Dir == 2) {
     InvalidateDataCacheRange (mBounce, DataLen);
     CopyMem (Data, mBounce, DataLen);
   }
@@ -174,7 +180,7 @@ UfsScsi (
   IN  UINT8  *Cdb,
   IN  UINTN  CdbLen,
   IN  UINT8  Dir,
-  OUT VOID   *Data,
+  IN OUT VOID *Data,
   IN  UINT32 DataLen
   )
 {
@@ -307,7 +313,49 @@ UfsWriteBlocks (
   IN VOID                  *Buffer
   )
 {
-  return EFI_WRITE_PROTECTED;                   // read-only by design
+  UFS_LUN    *L;
+  UINT8      Cdb[16];
+  UINTN      Blocks;
+  EFI_STATUS S;
+
+  L = BASE_CR (This, UFS_LUN, BlockIo);
+  if (Buffer == NULL || BufferSize == 0 || (BufferSize % L->Bs) != 0) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Blocks = BufferSize / L->Bs;
+
+  //
+  // Hard whitelist: only the 'misc' partition of LUN 0, one bounce buffer
+  // worth of data at a time. Everything else stays write protected.
+  //
+  if (L->Lun != 0 || mMiscFirst > mMiscLast ||
+      Lba < mMiscFirst || Lba + Blocks - 1 > mMiscLast ||
+      BufferSize > BOUNCE_BYTES) {
+    return EFI_WRITE_PROTECTED;
+  }
+
+  ZeroMem (Cdb, sizeof (Cdb));
+  Cdb[0]  = 0x8A;                               // WRITE(16)
+  Cdb[2]  = (UINT8)(Lba >> 56);
+  Cdb[3]  = (UINT8)(Lba >> 48);
+  Cdb[4]  = (UINT8)(Lba >> 40);
+  Cdb[5]  = (UINT8)(Lba >> 32);
+  Cdb[6]  = (UINT8)(Lba >> 24);
+  Cdb[7]  = (UINT8)(Lba >> 16);
+  Cdb[8]  = (UINT8)(Lba >> 8);
+  Cdb[9]  = (UINT8)Lba;
+  Cdb[10] = (UINT8)(Blocks >> 24);
+  Cdb[11] = (UINT8)(Blocks >> 16);
+  Cdb[12] = (UINT8)(Blocks >> 8);
+  Cdb[13] = (UINT8)Blocks;
+  S = UfsScsi (L->Lun, Cdb, 16, 1, Buffer, (UINT32)BufferSize);
+  if (EFI_ERROR (S)) {
+    DEBUG ((DEBUG_ERROR, "[UFS] misc write failed: %r\n", S));
+    return S;
+  }
+  ZeroMem (Cdb, sizeof (Cdb));
+  Cdb[0] = 0x35;                                // SYNCHRONIZE CACHE(10)
+  return UfsScsi (L->Lun, Cdb, 10, 0, NULL, 0);
 }
 
 STATIC
@@ -318,6 +366,59 @@ UfsFlushBlocks (
   )
 {
   return EFI_SUCCESS;
+}
+
+STATIC
+VOID
+FindMiscPartition (
+  IN UFS_LUN *L
+  )
+{
+  UINT8      *Hdr;
+  UINT8      *Ent;
+  UINT64     EntLba;
+  UINT32     Num;
+  UINT32     Size;
+  UINT32     I;
+  UINT32     J;
+  UINTN      Bytes;
+  CHAR16     Name[36];
+  STATIC CONST CHAR16 Want[] = L"misc";
+
+  Hdr = AllocateZeroPool (L->Bs);
+  if (Hdr == NULL || EFI_ERROR (UfsReadBlocks (&L->BlockIo, 0, 1, L->Bs, Hdr)) ||
+      CompareMem (Hdr, "EFI PART", 8) != 0) {
+    DEBUG ((DEBUG_ERROR, "[UFS] no GPT signature at LBA1\n"));
+    FreePool (Hdr);
+    return;
+  }
+  EntLba = *(UINT64 *)(Hdr + 72);
+  Num    = *(UINT32 *)(Hdr + 80);
+  Size   = *(UINT32 *)(Hdr + 84);
+  FreePool (Hdr);
+  if (Size < 128 || Size > 512 || Num == 0 || Num > 256) {
+    return;
+  }
+  Bytes = ((UINTN)Num * Size + L->Bs - 1) / L->Bs * L->Bs;
+  Ent   = AllocateZeroPool (Bytes);
+  if (Ent == NULL || Bytes > BOUNCE_BYTES ||
+      EFI_ERROR (UfsReadBlocks (&L->BlockIo, 0, EntLba, Bytes, Ent))) {
+    FreePool (Ent);
+    return;
+  }
+  for (I = 0; I < Num; I++) {
+    UINT8 *E = Ent + (UINTN)I * Size;
+    for (J = 0; J < 36; J++) {
+      Name[J] = *(UINT16 *)(E + 56 + 2 * J);
+    }
+    if (CompareMem (Name, Want, sizeof (Want)) == 0) {
+      mMiscFirst = *(UINT64 *)(E + 32);
+      mMiscLast  = *(UINT64 *)(E + 40);
+      DEBUG ((DEBUG_ERROR, "[UFS] misc partition LBA %ld..%ld (write whitelist)\n", mMiscFirst, mMiscLast));
+      break;
+    }
+  }
+  FreePool (Ent);
 }
 
 STATIC
@@ -439,6 +540,9 @@ SprdUfsEntry (
                );
     if (!EFI_ERROR (S)) {
       Count++;
+      if (Lun == 0) {
+        FindMiscPartition (L);
+      }
     }
   }
 
