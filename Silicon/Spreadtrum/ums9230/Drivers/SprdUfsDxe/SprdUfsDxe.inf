@@ -22,6 +22,8 @@
   IoLib
   DebugLib
   CacheMaintenanceLib
+  UefiRuntimeServicesTableLib
+  PrintLib
 
 [Protocols]
   gEfiBlockIoProtocolGuid

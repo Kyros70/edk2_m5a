@@ -778,6 +778,16 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
         FreePool (Hs);
       }
       Print (L"[BLK] %u disk(s), %u partition(s)\n", Phys, Parts);
+      {
+        EFI_GUID UfsDiagGuid = { 0x2c9d41e7, 0x58a3, 0x4b10, { 0x8f, 0x6e, 0x31, 0xd7, 0xa0, 0x95, 0xc4, 0x2b } };
+        CHAR8    UfsDiag[128];
+        UINTN    UfsDiagSize = sizeof (UfsDiag) - 1;
+
+        if (!EFI_ERROR (gRT->GetVariable (L"SprdUfsDiag", &UfsDiagGuid, NULL, &UfsDiagSize, UfsDiag))) {
+          UfsDiag[UfsDiagSize] = 0;
+          Print (L"[UFS] last failure: %a\n", UfsDiag);
+        }
+      }
       gBS->Stall (8000000);
     }
 
