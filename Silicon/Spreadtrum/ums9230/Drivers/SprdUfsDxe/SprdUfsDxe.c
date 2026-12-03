@@ -68,6 +68,7 @@ typedef struct {
 STATIC UINT32  *mTrl;          // one TRD (32 bytes), 1 KiB aligned
 STATIC UINT8   *mUcd;          // command descriptor, 128 B aligned
 STATIC UINT8   *mBounce;
+STATIC UINT8   mSense[3];
 
 STATIC UINT32 Rd (UINT32 O) { return MmioRead32 (UFS_BASE + O); }
 STATIC VOID   Wr (UINT32 O, UINT32 V) { MmioWrite32 (UFS_BASE + O, V); }
@@ -158,6 +159,9 @@ UfsExec (
   }
   Status = U[UCD_OFFSET_RESP + 7];
   if (Status != 0) {
+    mSense[0] = U[UCD_OFFSET_RESP + 32 + 2 + 2] & 0x0F;
+    mSense[1] = U[UCD_OFFSET_RESP + 32 + 2 + 12];
+    mSense[2] = U[UCD_OFFSET_RESP + 32 + 2 + 13];
     return (Status == 0x02) ? EFI_NOT_READY : EFI_DEVICE_ERROR;
   }
   if (DataLen != 0) {
@@ -188,6 +192,7 @@ UfsScsi (
     }
     gBS->Stall (20000);                         // unit attention, retry
   }
+  DEBUG ((DEBUG_ERROR, "[UFS] lun %d op %02x check condition sense %x/%02x/%02x\n", Lun, Cdb[0], mSense[0], mSense[1], mSense[2]));
   return EFI_NOT_READY;
 }
 
@@ -286,6 +291,17 @@ UfsReadBlocks (
     Cdb[12] = (UINT8)(Chunk >> 8);
     Cdb[13] = (UINT8)Chunk;
     S = UfsScsi (L->Lun, Cdb, 16, 2, B, (UINT32)(Chunk * L->Bs));
+    if (EFI_ERROR (S) && Lba <= 0xFFFFFFFFULL && Chunk <= 0xFFFF) {
+      ZeroMem (Cdb, sizeof (Cdb));
+      Cdb[0] = 0x28;
+      Cdb[2] = (UINT8)(Lba >> 24);
+      Cdb[3] = (UINT8)(Lba >> 16);
+      Cdb[4] = (UINT8)(Lba >> 8);
+      Cdb[5] = (UINT8)Lba;
+      Cdb[7] = (UINT8)(Chunk >> 8);
+      Cdb[8] = (UINT8)Chunk;
+      S = UfsScsi (L->Lun, Cdb, 10, 2, B, (UINT32)(Chunk * L->Bs));
+    }
     if (EFI_ERROR (S)) {
       return S;
     }
