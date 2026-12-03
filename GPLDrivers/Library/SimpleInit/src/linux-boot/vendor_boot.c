@@ -24,6 +24,33 @@ static uint32_t vb_rd32(const uint8_t*p){
 	return v;
 }
 
+static uint32_t vb_be32(const uint8_t*p){
+	return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|(uint32_t)p[3];
+}
+
+static size_t vb_dtb_flatten(const uint8_t*in,size_t len,uint8_t*out){
+	size_t total=0;
+	uint32_t i,cnt,esz,eoff;
+	if(len<32||vb_be32(in)!=0xd7b7ab1e){
+		if(out)CopyMem(out,in,len);
+		return len;
+	}
+	esz=vb_be32(in+12);
+	cnt=vb_be32(in+16);
+	eoff=vb_be32(in+20);
+	if(esz<8||(size_t)eoff+(size_t)cnt*esz>len)return 0;
+	for(i=0;i<cnt;i++){
+		const uint8_t*e=in+eoff+(size_t)i*esz;
+		uint32_t dsz=vb_be32(e),doff=vb_be32(e+4),fsz;
+		if((size_t)doff+dsz>len||dsz<8||vb_be32(in+doff)!=0xd00dfeed)continue;
+		fsz=vb_be32(in+doff+4);
+		if(fsz>dsz)fsz=dsz;
+		if(out)CopyMem(out+total,in+doff,fsz);
+		total+=fsz;
+	}
+	return total;
+}
+
 static int vb_load(linux_boot*lb,uint8_t*buf,size_t len){
 	size_t rd_off,dtb_off,tbl_off,total=0,off=0;
 	uint32_t ver,page,rsize,hsize,dsize,tsize=0,tnum=0,tesz=0,bsize=0,i;
@@ -86,14 +113,19 @@ static int vb_load(linux_boot*lb,uint8_t*buf,size_t len){
 		list_obj_add_new(&lb->initrd_buf,f);
 	}
 	if(dsize>0&&!lb->config->skip_dtb){
-		linux_file_clean(&lb->dtb);
-		lb->dtb.size=dsize;
-		if(linux_file_allocate(&lb->dtb,dsize)){
-			CopyMem(lb->dtb.address,buf+dtb_off,dsize);
-			linux_file_dump("vendor dtb",&lb->dtb);
+		size_t fsz=vb_dtb_flatten(buf+dtb_off,dsize,NULL);
+		if(fsz==0){
+			tlog_warn("vendor dtb has no usable dtb");
 		}else{
-			ZeroMem(&lb->dtb,sizeof(linux_file_info));
-			tlog_warn("allocate pages for vendor dtb failed");
+			linux_file_clean(&lb->dtb);
+			lb->dtb.size=fsz;
+			if(linux_file_allocate(&lb->dtb,fsz)){
+				vb_dtb_flatten(buf+dtb_off,dsize,lb->dtb.address);
+				linux_file_dump("vendor dtb",&lb->dtb);
+			}else{
+				ZeroMem(&lb->dtb,sizeof(linux_file_info));
+				tlog_warn("allocate pages for vendor dtb failed");
+			}
 		}
 	}
 	if(buf[28]&&!lb->config->skip_abootimg_cmdline){
