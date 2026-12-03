@@ -23,6 +23,8 @@
 #include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Library/CacheMaintenanceLib.h>
+#include <Library/PrintLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 
 #define UFS_BASE            0x20200000
 
@@ -69,6 +71,7 @@ STATIC UINT32  *mTrl;          // one TRD (32 bytes), 1 KiB aligned
 STATIC UINT8   *mUcd;          // command descriptor, 128 B aligned
 STATIC UINT8   *mBounce;
 STATIC UINT8   mSense[3];
+STATIC UINT32  mWoke;
 
 STATIC UINT32 Rd (UINT32 O) { return MmioRead32 (UFS_BASE + O); }
 STATIC VOID   Wr (UINT32 O, UINT32 V) { MmioWrite32 (UFS_BASE + O, V); }
