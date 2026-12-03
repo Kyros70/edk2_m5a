@@ -30,7 +30,10 @@
 #define POLL_100NS       100000       /* 10 ms */
 
 #define TCS_RD_ADDR      0xF1
-#define TCS_CMD_COORD    0x4103       /* base0 | read | class1 | cmd3 */
+#define TCS_WR_ADDR      0xF0
+#define TCS_CMD_COORD    0x4103
+#define TCS_CMD_POLL     0x4123
+#define TCS_CMD_RDY_WR   0x2203
 #define TOUCH_INFO_SIZ   112
 #define TAIL_SIZ         5
 #define FRAME_SIZ        (TOUCH_INFO_SIZ + TAIL_SIZ)
@@ -72,6 +75,8 @@ STATIC UINT8                        mTx[FRAME_SIZ];
 STATIC UINT8                        mRx[FRAME_SIZ];
 STATIC UINTN                        mFailCount;
 STATIC BOOLEAN                      mResetDone;
+STATIC UINT16                       mReadCmd = TCS_CMD_POLL;
+STATIC UINTN                        mGoodFrames;
 
 STATIC UINT16 Crc16 (CONST UINT8 *D, UINTN L)
 {
@@ -181,8 +186,8 @@ STATIC BOOLEAN ReadFrame (VOID)
 
   ZeroMem (mTx, sizeof (mTx));
   mTx[0] = TCS_RD_ADDR;
-  mTx[1] = TCS_CMD_COORD & 0xFF;
-  mTx[2] = TCS_CMD_COORD >> 8;
+  mTx[1] = mReadCmd & 0xFF;
+  mTx[2] = mReadCmd >> 8;
   mTx[3] = FRAME_SIZ & 0xFF;
   mTx[4] = FRAME_SIZ >> 8;
   Crc = Crc16 (mTx, 5);
@@ -197,6 +202,34 @@ STATIC BOOLEAN ReadFrame (VOID)
     return FALSE;
   }
   return TRUE;
+}
+
+STATIC VOID ClearReadyFlag (VOID)
+{
+  UINT8  Wr[10];
+  UINT8  Rd[10];
+  UINT8  Zero[5];
+  UINT16 Crc;
+  UINT8  Data = 0;
+
+  ZeroMem (Wr, sizeof (Wr));
+  ZeroMem (Zero, sizeof (Zero));
+  Wr[0] = TCS_WR_ADDR;
+  Wr[1] = TCS_CMD_RDY_WR & 0xFF;
+  Wr[2] = TCS_CMD_RDY_WR >> 8;
+  Wr[3] = 1;
+  Wr[4] = 0;
+  Crc = Crc16 (Wr, 5);
+  Wr[5] = Crc & 0xFF;
+  Wr[6] = Crc >> 8;
+  Wr[7] = Data;
+  Crc = Crc16 (&Data, 1);
+  Wr[8] = Crc & 0xFF;
+  Wr[9] = Crc >> 8;
+  if (SpiXfer (Wr, Rd, sizeof (Wr))) {
+    MicroSecondDelay (100);
+    SpiXfer (Zero, Rd, sizeof (Zero));
+  }
 }
 
 STATIC VOID TpReset (VOID)
@@ -223,13 +256,23 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
     return;                             /* irq is active low */
   }
   if (!ReadFrame ()) {
-    if (++mFailCount == 100 && !mResetDone) {
+    ++mFailCount;
+    if (mFailCount % 25 == 0) {
+      mReadCmd = (mReadCmd == TCS_CMD_POLL) ? TCS_CMD_COORD : TCS_CMD_POLL;
+      DEBUG ((DEBUG_ERROR, "[ChiponeTouch] crc fail x%d, trying cmd %04x\n", mFailCount, mReadCmd));
+    }
+    if (mFailCount == 100 && !mResetDone) {
       mResetDone = TRUE;
       TpReset ();
     }
+    ClearReadyFlag ();
     return;
   }
   mFailCount = 0;
+  if (mGoodFrames++ == 0) {
+    DEBUG ((DEBUG_ERROR, "[ChiponeTouch] first good frame, cmd %04x\n", mReadCmd));
+  }
+  ClearReadyFlag ();
   Num = mRx[1];
   if (Num > MAX_TOUCH) {
     Num = MAX_TOUCH;
