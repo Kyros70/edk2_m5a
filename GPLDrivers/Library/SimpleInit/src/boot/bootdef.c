@@ -73,15 +73,17 @@ boot_main*boot_main_func[]={
 	[BOOT_FOLDER]         = NULL,
 };
 
-#define ANDROID_CMDLINE_COMMON "androidboot.slot_suffix=_a androidboot.hardware=ums9230_1h10 androidboot.boot_devices=soc/soc:ap-apb/20200000.ufs"
+#define ANDROID_CMDLINE_COMMON "earlycon console=ttyS1,115200n8 loop.max_part=7 loglevel=1 init=/init root=/dev/ram0 rw printk.devkmsg=on swiotlb=1 dummy_hcd.num=0 androidboot.init_fatal_panic=true androidboot.hardware=ums9230_1h10 androidboot.dtbo_idx=1 lcd_id=ID16 lcd_name=lcd_icnl9916_huayin_new_mipi_hdp lcd_base=9e000000 lcd_size=1612x720 logo_bpix=24 androidboot.lwfq.type=1 androidboot.auto.efuse=T606 androidboot.auto.chipid=UMS9230-AC androidboot.usbmux=0x0 modem=shutdown androidboot.mode=normal ltemode=lcsfb rfboard.id=6 rfhw.id=32816 crystal=6 32k.less=1 marlin.clktype=1 power.from.extern=0 androidboot.pmic.chipid=2730 cpcmdline=end androidboot.wdten=e551 androidboot.dswdten=disable androidboot.dvfs_set=0x0 androidboot.slot_suffix=_a sprdboot.flash=ufs androidboot.ddrsize=8192M androidboot.ddrsize.range=[6144,) androidboot.serialno=110312309000510 androidboot.boot_devices=soc/soc:ap-apb/20200000.ufs androidboot.vendor.skip.init=0 androidboot.verifiedbootstate=orange androidboot.flash.locked=0 androidboot.vbmeta.device=PARTUUID=1.0 androidboot.vbmeta.avb_version=1.1 androidboot.vbmeta.device_state=unlocked androidboot.vbmeta.hash_alg=sha256 androidboot.vbmeta.size=45504 androidboot.vbmeta.digest=1d40b895e1ce293a7ea722b778485b313b84cf2ebe598fbc4744b4eabd8ef112 androidboot.veritymode=disabled androidboot.veritymode.managed=yes"
 #define ANDROID_ARGS ((keyval*[]){\
 	&KV("abootimg","#android-boot"),\
 	&KV("vendor_bootimg","#android-vendor-boot"),\
+	&KV("dtbo","#android-dtbo"),\
 	&KV("cmdline",ANDROID_CMDLINE_COMMON" androidboot.force_normal_boot=1"),\
 	NULL})
 #define ANDROID_RECOVERY_ARGS ((keyval*[]){\
 	&KV("abootimg","#android-boot"),\
 	&KV("vendor_bootimg","#android-vendor-boot"),\
+	&KV("dtbo","#android-dtbo"),\
 	&KV("vendor_boot_ramdisk","all"),\
 	&KV("cmdline",ANDROID_CMDLINE_COMMON),\
 	NULL})
@@ -283,10 +285,15 @@ void boot_init_configs(void){
 	#ifdef ENABLE_UEFI
 	confd_set_string_base("locates.android-boot","by_gpt_name","boot_b");
 	confd_set_string_base("locates.android-vendor-boot","by_gpt_name","vendor_boot_b");
+	confd_set_string_base("locates.android-dtbo","by_gpt_name","dtbo_b");
 	#endif
 	gui_splash_set_text(true,_("Loading builtin boot configs..."));
 	for(size_t i=0;(c=&initial_cfgs[i])->valid;i++)
 		boot_create_config(&c->cfg,c->args);
+	#ifdef ENABLE_UEFI
+	confd_set_integer_base("boot.configs.android.extra","dtbo_id",1);
+	confd_set_integer_base("boot.configs.android-recovery.extra","dtbo_id",1);
+	#endif
 	#ifdef ENABLE_UEFI
 	gui_splash_set_text(true,_("Loading UEFI boot options..."));
 	load_uefi_boot();
