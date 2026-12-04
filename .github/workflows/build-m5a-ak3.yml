@@ -74,6 +74,13 @@ jobs:
           DLL="$(find workspace/Build -name DxeCore.dll | head -n1)"
           if [ -n "$DLL" ]; then llvm-nm -n "$DLL" > DxeCore.syms; else : > DxeCore.syms; fi
 
+      - name: Collect SimpleInit symbols
+        run: |
+          DLL="$(find workspace/Build -name SimpleInitMain.dll | head -n1)"
+          MAP="$(find workspace/Build -name SimpleInitMain.map | head -n1)"
+          if [ -n "$DLL" ]; then cp "$DLL" SimpleInitMain.dll; else : > SimpleInitMain.dll; fi
+          if [ -n "$MAP" ]; then cp "$MAP" SimpleInitMain.map; else : > SimpleInitMain.map; fi
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -86,3 +93,5 @@ jobs:
             UEFI-M5A-AK3.zip
             Image
             DxeCore.syms
+            SimpleInitMain.dll
+            SimpleInitMain.map
