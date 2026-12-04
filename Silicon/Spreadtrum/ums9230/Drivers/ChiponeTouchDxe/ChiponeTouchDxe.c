@@ -294,9 +294,6 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
     return;
   }
   if (++mPolls % 700 == 0) {
-    DEBUG ((DEBUG_ERROR, "[ChiponeTouch] irq=%d good=%d fail=%d cmd=%04x rx=%02x%02x%02x%02x%02x%02x%02x%02x\n",
-      (UINTN)mGpio->Get (GPIO_TP_IRQ), mGoodFrames, mTotalFail, mReadCmd,
-      mRx[0], mRx[1], mRx[2], mRx[3], mRx[4], mRx[5], mRx[6], mRx[7]));
   }
   if (mGpio->Get (GPIO_TP_IRQ)) {
     return;                             /* irq is active low */
@@ -308,7 +305,6 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
     if (mFailCount % 25 == 0) {
       mReadCmd = (mReadCmd == TCS_CMD_POLL) ? TCS_CMD_COORD : TCS_CMD_POLL;
       if (++mSwitches <= 3) {
-        DEBUG ((DEBUG_ERROR, "[ChiponeTouch] crc fail, trying cmd %04x\n", mReadCmd));
       }
     }
     if (mFailCount == 100 && !mResetDone) {
@@ -320,7 +316,6 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   }
   mFailCount = 0;
   if (mGoodFrames++ == 0) {
-    DEBUG ((DEBUG_ERROR, "[ChiponeTouch] first good frame, cmd %04x\n", mReadCmd));
   }
   ClearReadyFlag ();
   Num = mRx[1];
@@ -454,6 +449,5 @@ ChiponeTouchEntry (
   } else {
     return Status;
   }
-  DEBUG ((DEBUG_ERROR, "[ChiponeTouch] Ready: %r (init stage %d)\n", Status, mInitStage));
   return EFI_SUCCESS;
 }

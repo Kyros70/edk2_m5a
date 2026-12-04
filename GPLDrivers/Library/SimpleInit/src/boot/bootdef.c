@@ -293,6 +293,8 @@ void boot_init_configs(void){
 	#ifdef ENABLE_UEFI
 	confd_set_integer_base("boot.configs.android.extra","dtbo_id",1);
 	confd_set_integer_base("boot.configs.android-recovery.extra","dtbo_id",1);
+	confd_set_boolean_base("boot.configs.android.extra","use_uefi",false);
+	confd_set_boolean_base("boot.configs.android-recovery.extra","use_uefi",false);
 	#endif
 	#ifdef ENABLE_UEFI
 	gui_splash_set_text(true,_("Loading UEFI boot options..."));
