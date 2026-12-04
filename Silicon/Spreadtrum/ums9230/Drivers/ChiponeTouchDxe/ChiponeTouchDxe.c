@@ -249,6 +249,8 @@ STATIC VOID TpReset (VOID)
 }
 
 STATIC UINT32 mLastNum;
+STATIC UINTN  mInitStage;      // 0 = ok, otherwise the step that failed
+STATIC EFI_STATUS mInitStatus;
 STATIC UINT32 mLastX;
 STATIC UINT32 mLastY;
 STATIC UINT32 mTouchEvents;
@@ -260,6 +262,11 @@ STATIC VOID PublishDiag (VOID)
   CHAR8  Buf[256];
   UINTN  Len;
 
+  if (mInitStage != 0) {
+    Len = AsciiSPrint (Buf, sizeof (Buf), "init failed at step %d: %r", mInitStage, mInitStatus);
+    gRT->SetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, EFI_VARIABLE_BOOTSERVICE_ACCESS, Len + 1, Buf);
+    return;
+  }
   Len = AsciiSPrint (Buf, sizeof (Buf),
     "irq=%d irqlow=%d good=%d fail=%d cmd=%04x num=%d x=%d y=%d touches=%d reset=%d\nrx=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
     (UINTN)mGpio->Get (GPIO_TP_IRQ), mIrqLow, mGoodFrames, mTotalFail, mReadCmd, mLastNum, mLastX, mLastY, mTouchEvents, mResetDone,
@@ -279,6 +286,10 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
 
   if (mPolls % 100 == 0) {
     PublishDiag ();
+  }
+  if (mInitStage != 0) {
+    mPolls++;
+    return;
   }
   if (++mPolls % 700 == 0) {
     DEBUG ((DEBUG_ERROR, "[ChiponeTouch] irq=%d good=%d fail=%d cmd=%04x rx=%02x%02x%02x%02x%02x%02x%02x%02x\n",
@@ -383,28 +394,38 @@ ChiponeTouchEntry (
 
   Status = gBS->LocateProtocol (&gSprdGpioProtocolGuid, NULL, (VOID **)&mGpio);
   if (EFI_ERROR (Status)) {
-    return Status;
-  }
-  mGpio->DirectionInput (GPIO_TP_IRQ);
-  mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
-  SpiHwInit ();
-  TpReset ();
+    mInitStage = 1;
+    mInitStatus = Status;
+  } else {
+    mGpio->DirectionInput (GPIO_TP_IRQ);
+    mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
+    SpiHwInit ();
+    TpReset ();
 
-  Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, NULL, NULL, &mWaitEvent);
-  if (EFI_ERROR (Status)) {
-    return Status;
+    Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, NULL, NULL, &mWaitEvent);
+    if (EFI_ERROR (Status)) {
+      mInitStage = 2;
+      mInitStatus = Status;
+    } else {
+      mAbs.WaitForInput = mWaitEvent;
+      Status = gBS->InstallProtocolInterface (&mHandle, &gEfiAbsolutePointerProtocolGuid, EFI_NATIVE_INTERFACE, &mAbs);
+      if (EFI_ERROR (Status)) {
+        mInitStage = 3;
+        mInitStatus = Status;
+      }
+    }
   }
-  mAbs.WaitForInput = mWaitEvent;
 
-  Status = gBS->InstallProtocolInterface (&mHandle, &gEfiAbsolutePointerProtocolGuid, EFI_NATIVE_INTERFACE, &mAbs);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
+  //
+  // Always keep the poll timer so the diagnostics variable is published even
+  // when init failed (an error return would unload the driver silently).
+  //
   Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, PollTimer, NULL, &mTimer);
   if (!EFI_ERROR (Status)) {
     Status = gBS->SetTimer (mTimer, TimerPeriodic, POLL_100NS);
+  } else {
+    return Status;
   }
-  DEBUG ((DEBUG_ERROR, "[ChiponeTouch] Ready: %r\n", Status));
-  return Status;
+  DEBUG ((DEBUG_ERROR, "[ChiponeTouch] Ready: %r (init stage %d)\n", Status, mInitStage));
+  return EFI_SUCCESS;
 }

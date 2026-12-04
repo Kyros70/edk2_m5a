@@ -7,6 +7,8 @@
 #include <Library/UefiLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+#include <Protocol/AbsolutePointer.h>
+#include <Protocol/SprdGpioProtocol.h>
 
 EFI_STATUS
 EFIAPI
@@ -20,11 +22,17 @@ TouchDiagMain (
   UINTN                  Size;
   UINTN                  I;
   EFI_INPUT_KEY          Key;
+  EFI_HANDLE             *Hs;
+  UINTN                  Hn;
 
   gST->ConOut->ClearScreen (gST->ConOut);
   for (I = 0; I < 240; I++) {
     gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
     Print (L"Touch diagnostics (tap the screen; any key exits)\n\n");
+    Hs = NULL;
+    Hn = 0;
+    gBS->LocateHandleBuffer (ByProtocol, &gEfiAbsolutePointerProtocolGuid, NULL, &Hn, &Hs);
+    Print (L"absolute pointer devices: %d, gpio protocol: %a        \n", Hn, EFI_ERROR (gBS->LocateProtocol (&gSprdGpioProtocolGuid, NULL, (VOID **)&Hs)) ? "MISSING" : "ok");
     Size = sizeof (Buf) - 1;
     if (!EFI_ERROR (gRT->GetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, NULL, &Size, Buf))) {
       Buf[Size] = 0;
