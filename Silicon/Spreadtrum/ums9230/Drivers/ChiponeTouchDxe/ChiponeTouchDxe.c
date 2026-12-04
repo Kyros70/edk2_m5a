@@ -251,6 +251,7 @@ STATIC VOID TpReset (VOID)
 STATIC UINT32 mLastNum;
 STATIC UINTN  mInitStage;      // 0 = ok, otherwise the step that failed
 STATIC EFI_STATUS mInitStatus;
+STATIC EFI_STATUS mEvStatus[3];
 STATIC UINT32 mLastX;
 STATIC UINT32 mLastY;
 STATIC UINT32 mTouchEvents;
@@ -263,7 +264,7 @@ STATIC VOID PublishDiag (VOID)
   UINTN  Len;
 
   if (mInitStage != 0) {
-    Len = AsciiSPrint (Buf, sizeof (Buf), "init failed at step %d: %r (1=gpio 2=wait event 3=protocol) build %a %a", mInitStage, mInitStatus, __DATE__, __TIME__);
+    Len = AsciiSPrint (Buf, sizeof (Buf), "init failed at step %d: %r (1=gpio 2=wait event 3=protocol) ev=%r/%r/%r build %a %a", mInitStage, mInitStatus, mEvStatus[0], mEvStatus[1], mEvStatus[2], __DATE__, __TIME__);
     gRT->SetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, EFI_VARIABLE_BOOTSERVICE_ACCESS, Len + 1, Buf);
     return;
   }
@@ -349,7 +350,9 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
   mActive = Down;
   if (Down) {
     mFresh = TRUE;
-    gBS->SignalEvent (mWaitEvent);
+    if (mWaitEvent != NULL) {
+      gBS->SignalEvent (mWaitEvent);
+    }
   }
 }
 
@@ -416,7 +419,18 @@ ChiponeTouchEntry (
     SpiHwInit ();
     TpReset ();
 
-    Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, AbsWaitNotify, NULL, &mWaitEvent);
+    mEvStatus[0] = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, AbsWaitNotify, &mAbs, &mWaitEvent);
+    Status = mEvStatus[0];
+    if (EFI_ERROR (Status)) {
+      mWaitEvent   = NULL;
+      mEvStatus[1] = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_CALLBACK, AbsWaitNotify, &mAbs, &mWaitEvent);
+      Status       = mEvStatus[1];
+    }
+    if (EFI_ERROR (Status)) {
+      mWaitEvent   = NULL;
+      mEvStatus[2] = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &mWaitEvent);
+      Status       = mEvStatus[2];
+    }
     if (EFI_ERROR (Status)) {
       mInitStage = 2;
       mInitStatus = Status;
