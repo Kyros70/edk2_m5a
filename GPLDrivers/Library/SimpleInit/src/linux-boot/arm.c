@@ -7,6 +7,7 @@
  */
 
 #if defined (__aarch64__) || defined(__arm__)
+#include<Library/BaseMemoryLib.h>
 #include<Uefi.h>
 #include<Library/ArmLib.h>
 #include<Library/UefiLib.h>
@@ -115,6 +116,15 @@ int boot_linux_arm(linux_boot*boot){
 		return -1;
 	}
 
+	{
+		UINTN ka=(UINTN)boot->kernel.address;
+		UINTN kn=(ka&~((UINTN)MEM_ALIGN-1))+LINUX_ARM64_OFFSET;
+		if(boot->arch==ARCH_ARM64&&kn<ka&&(ka&((UINTN)MEM_ALIGN-1))!=LINUX_ARM64_OFFSET){
+			linux_trace("realign kernel %p -> %p",(void*)ka,(void*)kn);
+			CopyMem((VOID*)kn,(VOID*)ka,boot->kernel.size);
+			boot->kernel.address=(void*)kn;
+		}
+	}
 	tlog_notice("kernel main at 0x%llx",(unsigned long long)(UINTN)boot->kernel.address);
 
 	#ifdef __aarch64__
