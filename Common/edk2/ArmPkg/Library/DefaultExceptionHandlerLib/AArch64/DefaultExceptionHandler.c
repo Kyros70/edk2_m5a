@@ -249,6 +249,16 @@ DefaultExceptionHandler (
   IN OUT EFI_SYSTEM_CONTEXT  SystemContext
   )
 {
+  UINT64  DelayFreq;
+  UINT64  DelayStart;
+  UINT64  DelayNow;
+
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (DelayFreq));
+  __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r" (DelayStart));
+  do {
+    __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r" (DelayNow));
+  } while ((DelayNow - DelayStart) < (DelayFreq * 20));
+
   CHAR8  Buffer[100];
   UINTN  CharCount;
   INT32  Offset;
