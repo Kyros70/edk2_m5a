@@ -20,3 +20,7 @@
   UefiRuntimeServicesTableLib
   BaseMemoryLib
   DebugLib
+
+[Protocols]
+  gEfiAbsolutePointerProtocolGuid
+  gSprdGpioProtocolGuid
