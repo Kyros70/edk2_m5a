@@ -245,6 +245,19 @@ STATIC VOID TpReset (VOID)
   mGpio->Set (GPIO_TP_RST, FALSE);
   MicroSecondDelay (10000);
   mGpio->Set (GPIO_TP_RST, TRUE);
+  MicroSecondDelay (40000);
+  {
+    UINT8  Wr[5];
+    UINT8  Rd[5];
+
+    Wr[0] = 0x60;
+    Wr[1] = 0x03;
+    Wr[2] = 0x00;
+    Wr[3] = 0x10;
+    Wr[4] = 0x03;
+    SpiXfer (Wr, Rd, sizeof (Wr));
+    MicroSecondDelay (30000);
+  }
   MicroSecondDelay (300000);
 }
 
