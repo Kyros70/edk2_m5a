@@ -97,6 +97,7 @@ int linux_boot_prepare(linux_boot*lb){
 	linux_trace("check boot ...");
 	if(check_boot(lb)!=0)
 		return trlog_error(-1,"check boot failed");
+	linux_trace("prepare done");
 	return 0;
 }
 

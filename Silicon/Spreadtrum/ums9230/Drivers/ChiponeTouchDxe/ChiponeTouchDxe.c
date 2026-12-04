@@ -353,6 +353,19 @@ STATIC VOID EFIAPI PollTimer (IN EFI_EVENT Event, IN VOID *Context)
 }
 
 STATIC
+VOID
+EFIAPI
+AbsWaitNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (mActive && mFresh) {
+    gBS->SignalEvent (Event);
+  }
+}
+
+STATIC
 EFI_STATUS
 EFIAPI
 AbsReset (
@@ -402,7 +415,7 @@ ChiponeTouchEntry (
     SpiHwInit ();
     TpReset ();
 
-    Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, NULL, NULL, &mWaitEvent);
+    Status = gBS->CreateEvent (EVT_NOTIFY_WAIT, TPL_NOTIFY, AbsWaitNotify, NULL, &mWaitEvent);
     if (EFI_ERROR (Status)) {
       mInitStage = 2;
       mInitStatus = Status;

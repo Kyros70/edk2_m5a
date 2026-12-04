@@ -28,7 +28,7 @@ void linux_trace(const char*fmt,...){
 	AsciiVSPrint(b,sizeof(b),fmt,a);
 	VA_END(a);
 	AsciiPrint("[AND] %a\n",b);
-	gBS->Stall(300000);
+	gBS->Stall(3000000);
 }
 #define VB_MAGIC "VNDRBOOT"
 #define VB_TYPE_RECOVERY 2
