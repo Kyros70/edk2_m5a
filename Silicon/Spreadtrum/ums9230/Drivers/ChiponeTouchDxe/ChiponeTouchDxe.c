@@ -263,12 +263,13 @@ STATIC VOID PublishDiag (VOID)
   UINTN  Len;
 
   if (mInitStage != 0) {
-    Len = AsciiSPrint (Buf, sizeof (Buf), "init failed at step %d: %r", mInitStage, mInitStatus);
+    Len = AsciiSPrint (Buf, sizeof (Buf), "init failed at step %d: %r (1=gpio 2=wait event 3=protocol) build %a %a", mInitStage, mInitStatus, __DATE__, __TIME__);
     gRT->SetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, EFI_VARIABLE_BOOTSERVICE_ACCESS, Len + 1, Buf);
     return;
   }
   Len = AsciiSPrint (Buf, sizeof (Buf),
-    "irq=%d irqlow=%d good=%d fail=%d cmd=%04x num=%d x=%d y=%d touches=%d reset=%d\nrx=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+    "build %a %a\nirq=%d irqlow=%d good=%d fail=%d cmd=%04x num=%d x=%d y=%d touches=%d reset=%d\nrx=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+    __DATE__, __TIME__,
     (UINTN)mGpio->Get (GPIO_TP_IRQ), mIrqLow, mGoodFrames, mTotalFail, mReadCmd, mLastNum, mLastX, mLastY, mTouchEvents, mResetDone,
     mRx[0], mRx[1], mRx[2], mRx[3], mRx[4], mRx[5], mRx[6], mRx[7], mRx[8], mRx[9], mRx[10], mRx[11]);
   gRT->SetVariable (L"ChiponeTouchDiag", (EFI_GUID *)&Guid, EFI_VARIABLE_BOOTSERVICE_ACCESS, Len + 1, Buf);
