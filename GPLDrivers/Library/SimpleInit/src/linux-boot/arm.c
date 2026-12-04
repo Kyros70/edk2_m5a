@@ -126,6 +126,7 @@ int boot_linux_arm(linux_boot*boot){
 	}
 	#endif
 
+	linux_trace("ready to boot event ...");
 	EfiSignalEventReadyToBoot();
 	REPORT_STATUS_CODE(
 		EFI_PROGRESS_CODE,(
@@ -135,7 +136,9 @@ int boot_linux_arm(linux_boot*boot){
 	);
 
 	tlog_info("prepare platform for arm linux boot...");
+	linux_trace("save config ...");
 	confd_save_file(NULL);
+	linux_trace("exit boot services ...");
 	exit_boot_services();
 	platform_cleanup(boot);
 

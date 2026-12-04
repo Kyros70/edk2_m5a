@@ -43,9 +43,12 @@ int linux_file_dump(char*name,linux_file_info*fi){
 
 int linux_boot_dump(linux_boot*lb){
 	if(!lb)return -1;
+	linux_trace("dump kernel/initrd/dtb ...");
 	linux_file_dump("kernel",&lb->kernel);
 	linux_file_dump("initramfs",&lb->initrd);
 	linux_file_dump("devicetree",&lb->dtb);
+	linux_trace("dump cmdline ptr=%p",(void*)lb->cmdline);
 	tlog_info("kernel cmdline: %s",lb->cmdline);
+	linux_trace("dump done");
 	return 0;
 }
