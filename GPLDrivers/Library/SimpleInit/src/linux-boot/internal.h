@@ -116,6 +116,8 @@ extern int linux_boot_load_abootimg_path(linux_boot*lb,char*path);
 // src/linux-boot/aboot.c: load abootimg from config
 extern int linux_boot_load_abootimg_config(linux_boot*lb);
 extern int linux_boot_load_vendor_bootimg(linux_boot*lb);
+extern int linux_trace_on;
+extern void linux_trace(const char*fmt,...);
 
 // src/linux-boot/aboot.c: load abootimg from kernel fdt
 extern int linux_boot_load_abootimg_kfdt(linux_boot*lb);

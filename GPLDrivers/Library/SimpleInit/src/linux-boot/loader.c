@@ -301,8 +301,10 @@ int linux_load_from_config(linux_boot*lb){
 	}
 	if(lb->config->vendor_bootimg)
 		linux_boot_load_vendor_bootimg(lb);
+	linux_trace("loading boot_b image");
 	if(lb->config->abootimg.enabled)
 		linux_boot_load_abootimg_config(lb);
+	linux_trace("boot image parsed, kernel=%p",lb->kernel.address);
 	if(lb->config->use_kfdt_ramdisk_abootimg)
 		linux_boot_load_abootimg_kfdt(lb);
 	switch(lb->arch){
@@ -315,7 +317,9 @@ int linux_load_from_config(linux_boot*lb){
 	single_load(&lb->config->kernel,&lb->kernel,"kernel");
 	single_load(&lb->config->dtb,&lb->dtb,"dtb");
 	multiple_load(&lb->config->initrd,&lb->initrd_buf,"initrd");
+	linux_trace("loading dtbo");
 	multiple_load(&lb->config->dtbo,&lb->dtbo,"dtbo");
+	linux_trace("dtbo loaded");
 	load_merged_initrd(lb);
 	if(lb->config->cmdline[0])
 		linux_boot_append_cmdline(lb,lb->config->cmdline);
@@ -323,6 +327,7 @@ int linux_load_from_config(linux_boot*lb){
 		tlog_error("kernel not loaded, abort boot...");
 		return -1;
 	}
+	linux_trace("load done kernel=%p dtb=%p",lb->kernel.address,lb->dtb.address);
 	tlog_notice("load done");
 	return 0;
 }

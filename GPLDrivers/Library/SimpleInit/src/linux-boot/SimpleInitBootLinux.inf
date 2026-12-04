@@ -42,6 +42,7 @@
   SimpleInitLoggerd
   UfdtLib
   Zlib
+  PrintLib
 
 [Pcd]
   gSimpleInitTokenSpaceGuid.PcdBootCustomLoadAddress
