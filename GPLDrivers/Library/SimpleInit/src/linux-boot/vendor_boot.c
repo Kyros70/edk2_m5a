@@ -13,7 +13,23 @@
 #include"aboot.h"
 #include"logger.h"
 #include"internal.h"
+#include<Library/UefiLib.h>
+#include<Library/PrintLib.h>
+#include<Library/UefiBootServicesTableLib.h>
 #define TAG "vendorboot"
+
+int linux_trace_on=0;
+
+void linux_trace(const char*fmt,...){
+	CHAR8 b[160];
+	VA_LIST a;
+	if(!linux_trace_on)return;
+	VA_START(a,fmt);
+	AsciiVSPrint(b,sizeof(b),fmt,a);
+	VA_END(a);
+	AsciiPrint("[AND] %a\n",b);
+	gBS->Stall(300000);
+}
 #define VB_MAGIC "VNDRBOOT"
 #define VB_TYPE_RECOVERY 2
 #define VB_ALIGN(v,a) (((v)+((size_t)(a)-1))&~((size_t)(a)-1))
@@ -78,6 +94,7 @@ static int vb_load(linux_boot*lb,uint8_t*buf,size_t len){
 	if(rd_off+rsize>len||dtb_off+dsize>len)
 		return trlog_warn(-1,"vendor boot image truncated");
 	tlog_info("vendor boot v%u ramdisk %u dtb %u table %u entries",ver,rsize,dsize,tnum);
+	linux_trace("vendor_boot v%u rd=%u dtb=%u tbl=%u",ver,rsize,dsize,tnum);
 	use_tbl=(ver>=4&&tnum>0&&tesz>=12&&tbl_off+(size_t)tnum*tesz<=len&&tsize>=tnum*tesz);
 	if(use_tbl){
 		for(i=0;i<tnum;i++){
@@ -109,6 +126,7 @@ static int vb_load(linux_boot*lb,uint8_t*buf,size_t len){
 				off+=esz;
 			}
 		}else CopyMem(f->address,buf+rd_off,rsize);
+		linux_trace("vendor ramdisk %u bytes ok",(UINT32)total);
 		linux_file_dump("vendor ramdisk",f);
 		list_obj_add_new(&lb->initrd_buf,f);
 	}
@@ -121,6 +139,7 @@ static int vb_load(linux_boot*lb,uint8_t*buf,size_t len){
 			lb->dtb.size=fsz;
 			if(linux_file_allocate(&lb->dtb,fsz)){
 				vb_dtb_flatten(buf+dtb_off,dsize,lb->dtb.address);
+				linux_trace("vendor dtb %u bytes ok",(UINT32)fsz);
 				linux_file_dump("vendor dtb",&lb->dtb);
 			}else{
 				ZeroMem(&lb->dtb,sizeof(linux_file_info));
@@ -142,6 +161,8 @@ int linux_boot_load_vendor_bootimg(linux_boot*lb){
 	list*l;
 	int ret=0;
 	if(!lb||!lb->config||!lb->config->vendor_bootimg)return 0;
+	linux_trace_on=1;
+	linux_trace("loading vendor_boot");
 	if((l=list_first(lb->config->vendor_bootimg)))do{
 		LIST_DATA_DECLARE(d,l,linux_load_from*);
 		fsh*f=NULL;
@@ -153,7 +174,11 @@ int linux_boot_load_vendor_bootimg(linux_boot*lb){
 			continue;
 		}
 		fs_seek(f,0,SEEK_SET);
-		if(fs_read_all(f,&buf,&len)==0&&buf)ret=vb_load(lb,buf,len);
+		linux_trace("vendor_boot opened");
+		if(fs_read_all(f,&buf,&len)==0&&buf){
+			linux_trace("vendor_boot read %u bytes",(UINT32)len);
+			ret=vb_load(lb,buf,len);
+		}
 		else ret=trlog_warn(-1,"read vendor boot image failed");
 		if(buf)free(buf);
 		fs_close(&f);

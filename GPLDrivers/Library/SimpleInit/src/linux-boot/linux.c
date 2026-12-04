@@ -73,20 +73,28 @@ int linux_boot_prepare(linux_boot*lb){
 		return trlog_error(-1,"load linux failed");
 	if(linux_boot_install_random_seed()!=0)
 		return trlog_error(-1,"install random seed failed");
+	linux_trace("uncompress kernel ...");
 	if(linux_boot_uncompress_kernel(lb)!=0)
 		return trlog_error(-1,"decompress kernel failed");
+	linux_trace("select fdt ...");
 	if(linux_boot_select_fdt(lb)!=0)
 		return trlog_error(-1,"select fdt failed");
+	linux_trace("apply dtbo ...");
 	if(linux_boot_apply_dtbo(lb)!=0)
 		return trlog_error(-1,"apply dtbo failed");
+	linux_trace("generate fdt ...");
 	if(linux_boot_generate_fdt(lb)!=0)
 		return trlog_error(-1,"generate fdt failed");
+	linux_trace("move ...");
 	if(linux_boot_move(lb)!=0)
 		return trlog_error(-1,"move load failed");
+	linux_trace("install initrd ...");
 	if(linux_boot_install_initrd(lb)!=0)
 		return trlog_error(-1,"install initrd failed");
+	linux_trace("update fdt ...");
 	if(linux_boot_update_fdt(lb)!=0)
 		return trlog_error(-1,"update fdt failed");
+	linux_trace("check boot ...");
 	if(check_boot(lb)!=0)
 		return trlog_error(-1,"check boot failed");
 	return 0;
