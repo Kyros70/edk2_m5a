@@ -1,0 +1,101 @@
+name: Build WinPE ARM64 ESP image
+
+on:
+  workflow_dispatch:
+    inputs:
+      search:
+        description: UUP dump search string
+        default: "19045 arm64"
+      uuid:
+        description: UUP dump build id (empty = newest match of search)
+        default: ""
+      lang:
+        description: Language
+        default: "en-us"
+      esp_mb:
+        description: ESP image size in MiB (must fit the winesp partition)
+        default: "2000"
+      wim_index:
+        description: boot.wim index to keep (1 = WinPE, 2 = Setup)
+        default: "1"
+
+jobs:
+  build:
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full
+
+      - name: Pick UUP build
+        id: pick
+        run: |
+          UUID="${{ inputs.uuid }}"
+          if [ -z "$UUID" ]; then
+            curl -fsSL "https://api.uupdump.net/listid.php?search=$(echo '${{ inputs.search }}' | sed 's/ /+/g')&sortByDate=1" -o list.json
+            jq -r '.response.builds[] | "\(.uuid) \(.arch) \(.title)"' list.json | head -20
+            UUID=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].uuid' list.json)
+            TITLE=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].title' list.json)
+          fi
+          test -n "$UUID" && [ "$UUID" != "null" ]
+          echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE:-$UUID}" >> "$GITHUB_OUTPUT"
+
+      - name: Download UUP package and build ISO
+        run: |
+          mkdir uup && cd uup
+          curl -fsSL -o pack.zip "https://uupdump.net/get.php?id=${{ steps.pick.outputs.uuid }}&pack=${{ inputs.lang }}&edition=professional&autodl=2"
+          unzip -q pack.zip
+          chmod +x uup_download_linux.sh
+          ./uup_download_linux.sh
+          ls -la *.iso
+
+      - name: Extract boot files
+        run: |
+          mkdir iso
+          7z x -oiso uup/*.iso 'efi' 'boot' 'sources/boot.wim' 'bootmgr' 'bootmgr.efi' > /dev/null
+          ls -la iso iso/sources
+          wimlib-imagex info iso/sources/boot.wim
+
+      - name: Trim boot.wim
+        run: |
+          IDX="${{ inputs.wim_index }}"
+          wimlib-imagex export iso/sources/boot.wim "$IDX" boot_small.wim --compress=LZX --boot
+          wimlib-imagex info boot_small.wim 1 --boot
+          ls -la iso/sources/boot.wim boot_small.wim
+
+      - name: Build ESP image
+        run: |
+          truncate -s "${{ inputs.esp_mb }}M" winesp.img
+          mkfs.vfat -F 32 -n WINESP winesp.img
+          mmd -i winesp.img ::/sources
+          mcopy -s -i winesp.img iso/efi ::/
+          [ -d iso/boot ] && mcopy -s -i winesp.img iso/boot ::/
+          [ -f iso/bootmgr.efi ] && mcopy -i winesp.img iso/bootmgr.efi ::/
+          [ -f iso/bootmgr ] && mcopy -i winesp.img iso/bootmgr ::/
+          mcopy -i winesp.img boot_small.wim ::/sources/boot.wim
+          mdir -/ -i winesp.img :: | tail -40
+
+      - name: Compress
+        run: |
+          xz -9e -T0 -k winesp.img
+          sha256sum winesp.img.xz > winesp.img.xz.sha256
+          ls -la winesp.img.xz
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: winpe-esp-${{ github.run_number }}
+          name: WinPE ARM64 ESP #${{ github.run_number }}
+          prerelease: true
+          body: |
+            ${{ steps.pick.outputs.title }} (uup ${{ steps.pick.outputs.uuid }})
+            boot.wim index ${{ inputs.wim_index }}, LZX, boot flag set
+            xz -d winesp.img.xz
+            spd_dump ... write_part winesp winesp.img
+          files: |
+            winesp.img.xz
+            winesp.img.xz.sha256
