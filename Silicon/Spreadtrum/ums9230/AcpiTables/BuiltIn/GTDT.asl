@@ -30,7 +30,7 @@
 [0001]                           Revision : 03
 [0001]                           Checksum : 00
 [0006]                             Oem ID : "SPRD  "
-[0008]                       Oem Table ID : "UMS512  "
+[0008]                       Oem Table ID : "UMS9230 "
 [0004]                       Oem Revision : 00000001
 [0004]                    Asl Compiler ID : "INTL"
 [0004]              Asl Compiler Revision : 20220531
