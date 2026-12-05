@@ -51,12 +51,15 @@ jobs:
           unzip -q pack.zip
           chmod +x uup_download_linux.sh
           ./uup_download_linux.sh
-          ls -la *.iso
+          ISO=$(find . -maxdepth 2 -iname '*.iso' | head -1)
+          test -n "$ISO"
+          mv "$ISO" ../uup.iso
+          ls -la ../uup.iso
 
       - name: Extract boot files
         run: |
           mkdir iso
-          7z x -oiso uup/*.iso 'efi' 'boot' 'sources/boot.wim' 'bootmgr' 'bootmgr.efi' > /dev/null
+          7z x -oiso uup.iso 'efi' 'boot' 'sources/boot.wim' 'bootmgr' 'bootmgr.efi' > /dev/null
           ls -la iso iso/sources
           wimlib-imagex info iso/sources/boot.wim
 
