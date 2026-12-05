@@ -14,7 +14,7 @@ on:
         default: "en-us"
       esp_mb:
         description: ESP image size in MiB (must fit the winesp partition)
-        default: "2000"
+        default: "1000"
       wim_index:
         description: boot.wim index to keep (1 = WinPE, 2 = Setup)
         default: "1"
