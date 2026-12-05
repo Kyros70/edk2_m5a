@@ -8,6 +8,7 @@
 
 #if defined (__aarch64__) || defined(__arm__)
 #include<Library/BaseMemoryLib.h>
+#include<Protocol/GraphicsOutput.h>
 #include<Uefi.h>
 #include<Library/ArmLib.h>
 #include<Library/UefiLib.h>
@@ -44,6 +45,26 @@ static VOID EFIAPI ArmCleanDataCacheInternal(VOID){
 	// FUCK ASSERT
 	ArmDataSynchronizationBarrier();
 	DataCacheOperation(ArmCleanDataCacheEntryBySetWay);
+}
+
+static volatile UINT32*boot_fb=NULL;
+static UINTN boot_fb_stride=0,boot_fb_w=0;
+
+static void boot_fb_init(void){
+	EFI_GRAPHICS_OUTPUT_PROTOCOL*gop=NULL;
+	if(EFI_ERROR(gBS->LocateProtocol(&gEfiGraphicsOutputProtocolGuid,NULL,(VOID**)&gop))||!gop||!gop->Mode||!gop->Mode->Info)return;
+	boot_fb=(volatile UINT32*)(UINTN)gop->Mode->FrameBufferBase;
+	boot_fb_stride=gop->Mode->Info->PixelsPerScanLine;
+	boot_fb_w=gop->Mode->Info->HorizontalResolution;
+}
+
+//visible even after ExitBootServices/MMU off: coloured strip, one per stage
+static void boot_mark(int slot,UINT32 color){
+	UINTN x,y;
+	if(!boot_fb)return;
+	for(y=(UINTN)slot*12;y<(UINTN)slot*12+10;y++)
+		for(x=0;x<boot_fb_w&&x<200;x++)
+			boot_fb[y*boot_fb_stride+x]=color;
 }
 
 static void platform_cleanup(linux_boot*lb){
@@ -149,8 +170,11 @@ int boot_linux_arm(linux_boot*boot){
 	linux_trace("save config ...");
 	confd_save_file(NULL);
 	linux_trace("exit boot services ...");
+	boot_fb_init();
 	exit_boot_services();
+	boot_mark(0,0x000000FF);/*blue: boot services exited*/
 	platform_cleanup(boot);
+	boot_mark(1,0x0000FF00);/*green: caches/MMU off, jumping*/
 
 	// FIXME: cannot boot qualcomm android kernel now
 	main.pointer=boot->kernel.address;
@@ -165,6 +189,7 @@ int boot_linux_arm(linux_boot*boot){
 		default:;
 	}
 
+	boot_mark(2,0x00FF0000);/*red: kernel returned*/
 	DEBUG((EFI_D_ERROR,"Boot Failed\n"));
 	ASSERT(FALSE);
 	while(1)CpuDeadLoop();
