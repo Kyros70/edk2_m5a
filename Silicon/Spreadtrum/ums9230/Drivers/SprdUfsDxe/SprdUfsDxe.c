@@ -6,7 +6,7 @@
   It does NOT reset or re-initialise the host controller or the link.
   It attaches to the controller exactly as the previous boot stage left it
   (HCE=1, link up), programs its own UTP transfer request list, and issues
-  SCSI READ commands. WriteBlocks always fails with EFI_WRITE_PROTECTED and
+  SCSI READ commands. Writes are only allowed inside GPT partitions whose name starts with "win".
   no query/attribute/flag write is ever sent, so nothing on the UFS can be
   modified from UEFI.
 
@@ -55,6 +55,10 @@ typedef struct {
   EFI_BLOCK_IO_MEDIA    Media;
   UINT8                 Lun;
   UINT32                Bs;
+  BOOLEAN               GptLoaded;
+  UINTN                 NumAllowed;
+  UINT64                AllowFirst[8];
+  UINT64                AllowLast[8];
 } UFS_LUN;
 
 #define UFS_LUN_SIG   SIGNATURE_32 ('U', 'F', 'S', 'L')
@@ -98,10 +102,13 @@ UfsExec (
   T = mTrl;
   U = mUcd;
   ZeroMem (U, UCD_OFFSET_PRDT + 16);
+  if (Dir == 1 && Data != NULL && DataLen != 0) {
+    CopyMem (mBounce, Data, DataLen);
+  }
 
   // Command UPIU
   U[0] = 0x01;                                  // COMMAND
-  U[1] = (Dir == 2) ? 0x40 : 0x00;              // R flag
+  U[1] = (Dir == 2) ? 0x40 : ((Dir == 1) ? 0x20 : 0x00);   // R / W flag
   U[2] = Lun;
   U[3] = 0;                                     // task tag
   U[12] = (UINT8)(DataLen >> 24);
@@ -321,6 +328,80 @@ UfsReadBlocks (
 }
 
 STATIC
+BOOLEAN
+UfsRangeAllowed (
+  IN UFS_LUN  *L,
+  IN UINT64   First,
+  IN UINT64   Last
+  )
+{
+  UINTN  I;
+
+  for (I = 0; I < L->NumAllowed; I++) {
+    if (First >= L->AllowFirst[I] && Last <= L->AllowLast[I]) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+STATIC
+VOID
+UfsLoadGpt (
+  IN UFS_LUN  *L
+  )
+{
+  UINT8   *H;
+  UINT8   *E;
+  UINT32  Num;
+  UINT32  Esz;
+  UINT32  I;
+  UINT64  ELba;
+  UINTN   Bytes;
+
+  if (L->GptLoaded) {
+    return;
+  }
+  L->GptLoaded = TRUE;
+  H = AllocatePool (L->Bs);
+  if (H == NULL) {
+    return;
+  }
+  if (EFI_ERROR (UfsReadBlocks (&L->BlockIo, 0, 1, L->Bs, H)) || CompareMem (H, "EFI PART", 8) != 0) {
+    FreePool (H);
+    return;
+  }
+  ELba = ReadUnaligned64 ((CONST UINT64 *)(H + 72));
+  Num  = ReadUnaligned32 ((CONST UINT32 *)(H + 80));
+  Esz  = ReadUnaligned32 ((CONST UINT32 *)(H + 84));
+  FreePool (H);
+  if (Esz < 128 || Esz > 512 || Num == 0 || Num > 256) {
+    return;
+  }
+  Bytes = ALIGN_VALUE ((UINTN)Num * Esz, L->Bs);
+  E = AllocatePool (Bytes);
+  if (E == NULL) {
+    return;
+  }
+  if (!EFI_ERROR (UfsReadBlocks (&L->BlockIo, 0, ELba, Bytes, E))) {
+    for (I = 0; I < Num && L->NumAllowed < 8; I++) {
+      UINT8   *P = E + (UINTN)I * Esz;
+      CHAR16  *N = (CHAR16 *)(P + 56);
+
+      if (ReadUnaligned64 ((CONST UINT64 *)P) == 0 && ReadUnaligned64 ((CONST UINT64 *)(P + 8)) == 0) {
+        continue;
+      }
+      if (((N[0] | 0x20) == L'w') && ((N[1] | 0x20) == L'i') && ((N[2] | 0x20) == L'n')) {
+        L->AllowFirst[L->NumAllowed] = ReadUnaligned64 ((CONST UINT64 *)(P + 32));
+        L->AllowLast[L->NumAllowed]  = ReadUnaligned64 ((CONST UINT64 *)(P + 40));
+        L->NumAllowed++;
+      }
+    }
+  }
+  FreePool (E);
+}
+
+STATIC
 EFI_STATUS
 EFIAPI
 UfsWriteBlocks (
@@ -331,7 +412,70 @@ UfsWriteBlocks (
   IN VOID                  *Buffer
   )
 {
-  return EFI_WRITE_PROTECTED;                   // read-only by design
+  UFS_LUN    *L;
+  UINT8      Cdb[16];
+  UINT8      *B;
+  UINTN      Blocks;
+  UINTN      Chunk;
+  UINTN      MaxChunk;
+  EFI_STATUS S;
+
+  L = BASE_CR (This, UFS_LUN, BlockIo);
+  if (Buffer == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (BufferSize == 0) {
+    return EFI_SUCCESS;
+  }
+  if ((BufferSize % L->Bs) != 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  Blocks = BufferSize / L->Bs;
+  if (Lba + Blocks - 1 > L->Media.LastBlock) {
+    return EFI_INVALID_PARAMETER;
+  }
+  UfsLoadGpt (L);
+  if (!UfsRangeAllowed (L, Lba, Lba + Blocks - 1)) {
+    return EFI_WRITE_PROTECTED;                 // only partitions named win* are writable
+  }
+  MaxChunk = BOUNCE_BYTES / L->Bs;
+  B        = Buffer;
+  while (Blocks != 0) {
+    Chunk = (Blocks > MaxChunk) ? MaxChunk : Blocks;
+    ZeroMem (Cdb, sizeof (Cdb));
+    if (Lba <= 0xFFFFFFFFULL && Chunk <= 0xFFFF) {
+      Cdb[0] = 0x2A;                            // WRITE(10)
+      Cdb[2] = (UINT8)(Lba >> 24);
+      Cdb[3] = (UINT8)(Lba >> 16);
+      Cdb[4] = (UINT8)(Lba >> 8);
+      Cdb[5] = (UINT8)Lba;
+      Cdb[7] = (UINT8)(Chunk >> 8);
+      Cdb[8] = (UINT8)Chunk;
+      S = UfsScsi (L->Lun, Cdb, 10, 1, B, (UINT32)(Chunk * L->Bs));
+    } else {
+      Cdb[0]  = 0x8A;                           // WRITE(16)
+      Cdb[2]  = (UINT8)(Lba >> 56);
+      Cdb[3]  = (UINT8)(Lba >> 48);
+      Cdb[4]  = (UINT8)(Lba >> 40);
+      Cdb[5]  = (UINT8)(Lba >> 32);
+      Cdb[6]  = (UINT8)(Lba >> 24);
+      Cdb[7]  = (UINT8)(Lba >> 16);
+      Cdb[8]  = (UINT8)(Lba >> 8);
+      Cdb[9]  = (UINT8)Lba;
+      Cdb[10] = (UINT8)(Chunk >> 24);
+      Cdb[11] = (UINT8)(Chunk >> 16);
+      Cdb[12] = (UINT8)(Chunk >> 8);
+      Cdb[13] = (UINT8)Chunk;
+      S = UfsScsi (L->Lun, Cdb, 16, 1, B, (UINT32)(Chunk * L->Bs));
+    }
+    if (EFI_ERROR (S)) {
+      return S;
+    }
+    B      += Chunk * L->Bs;
+    Lba    += Chunk;
+    Blocks -= Chunk;
+  }
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -341,6 +485,16 @@ UfsFlushBlocks (
   IN EFI_BLOCK_IO_PROTOCOL *This
   )
 {
+  UFS_LUN  *L;
+  UINT8    Cdb[16];
+
+  L = BASE_CR (This, UFS_LUN, BlockIo);
+  if (L->Media.ReadOnly) {
+    return EFI_SUCCESS;
+  }
+  ZeroMem (Cdb, sizeof (Cdb));
+  Cdb[0] = 0x35;                                // SYNCHRONIZE CACHE(10)
+  UfsScsi (L->Lun, Cdb, 10, 0, NULL, 0);
   return EFI_SUCCESS;
 }
 
@@ -433,7 +587,7 @@ SprdUfsEntry (
     L->Bs        = Bs;
     L->Media.MediaId        = 0;
     L->Media.MediaPresent   = TRUE;
-    L->Media.ReadOnly       = TRUE;
+    L->Media.ReadOnly       = (L->Lun != 0);
     L->Media.BlockSize      = Bs;
     L->Media.IoAlign        = 4;
     L->Media.LastBlock      = Last;
