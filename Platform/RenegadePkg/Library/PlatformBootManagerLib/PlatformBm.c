@@ -717,6 +717,8 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   PlatformRegisterFvBootOption(
       &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
   PlatformRegisterFvBootOption(
+      &gShowLogsAppFileGuid, L"Show previous boot logs", LOAD_OPTION_ACTIVE);
+  PlatformRegisterFvBootOption(
       &gTouchDiagAppFileGuid, L"Touch Diagnostics", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
   {

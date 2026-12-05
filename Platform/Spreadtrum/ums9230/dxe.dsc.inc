@@ -4,6 +4,7 @@ Silicon/Spreadtrum/ums9230/Drivers/SprdGpioDxe/SprdGpioDxe.inf
 Platform/Infinix/ums9230/x6528/Drivers/SprdButtonDxe/SprdButtonDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/ChiponeTouchDxe/ChiponeTouchDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdUfsDxe/SprdUfsDxe.inf
+Silicon/Spreadtrum/ums9230/Drivers/ShowLogsApp/ShowLogsApp.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdDisplayDxe/SprdDisplayDxe.inf
 Silicon/Spreadtrum/SprdPkg/Drivers/SimpleFbDxe_565/SimpleFbDxe.inf
 
