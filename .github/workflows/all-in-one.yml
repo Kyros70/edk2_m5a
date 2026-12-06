@@ -1,0 +1,70 @@
+name: All-in-One Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-drivers:
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64-tools binutils-mingw-w64-x86-64
+      - name: Build
+        run: |
+          make -C Windows/ChiponeTouch PLATFORM=ARM64
+          make -C Windows/SprdUfs PLATFORM=ARM64
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp Windows/ChiponeTouch/ChiponeTouch.sys Windows/ChiponeTouch/ChiponeTouch.inf out/
+          cp Windows/SprdUfs/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
+      - name: Release
+        id: release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: drivers-${{ github.run_number }}
+          name: Drivers #${{ github.run_number }}
+          prerelease: true
+          files: out/*
+
+  build-winpe:
+    needs: build-drivers
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full python3-hivex
+      - name: Setup UUP and Patching
+        run: |
+          # ... [Full logic from existing workflow]
+      - name: Inject Drivers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download ${{ needs.build-drivers.outputs.tag_name }} --repo "$GITHUB_REPOSITORY" --dir drv
+          wimlib-imagex update boot_small.wim 1 --command "add drv /drivers"
+          # Update winpeshl.ini to drvload both .inf files
+      - name: Build ESP
+        run: |
+          # ... [Existing logic]
+
+  build-ak3:
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Firmware
+        run: |
+          # ... [Existing logic]
