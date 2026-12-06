@@ -1,16 +1,13 @@
 [Version]
 Signature="$WINDOWS NT$"
-Class=System
-ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Class=HIDClass
+ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
 Provider=%ProviderName%
-DriverVer=12/06/2026,1.0.0.0
+DriverVer=12/07/2026,1.0.0.0
 PnpLockdown=1
 
-[Manufacturer]
-%ProviderName%=Standard,NTarm64
-
-[Standard.NTarm64]
-%DeviceDesc%=Install,ACPI\SPRD9916
+[DestinationDirs]
+DefaultDestDir=12
 
 [SourceDisksNames]
 1=%DiskName%
@@ -18,32 +15,29 @@ PnpLockdown=1
 [SourceDisksFiles]
 ChiponeTouch.sys=1
 
-[DestinationDirs]
-DefaultDestDir=13
+[Manufacturer]
+%ProviderName%=Standard,NTarm64
 
-[Install.NT]
-CopyFiles=Drivers.Files
+[Standard.NTarm64]
+%DeviceDesc%=Touch_Inst,ACPI\SPRD9916
 
-[Drivers.Files]
+[Touch_Inst.NT]
+CopyFiles=Touch_Files
+
+[Touch_Files]
 ChiponeTouch.sys
 
-[Install.NT.Services]
-AddService=ChiponeTouch,0x00000002,Service.Inst
+[Touch_Inst.NT.Services]
+AddService=ChiponeTouch,0x00000002,Touch_Service
 
-[Service.Inst]
+[Touch_Service]
 DisplayName=%DeviceDesc%
 ServiceType=1
 StartType=3
 ErrorControl=1
-ServiceBinary=%13%\ChiponeTouch.sys
-
-[Install.NT.Wdf]
-KmdfService=ChiponeTouch,Wdf.Install
-
-[Wdf.Install]
-KmdfLibraryVersion=1.15
+ServiceBinary=%12%\ChiponeTouch.sys
 
 [Strings]
 ProviderName="Kyros70"
-DeviceDesc="Chipone ICNL9916 Touch (SPI3, UMS9230)"
 DiskName="ChiponeTouch"
+DeviceDesc="Chipone ICNL9916 Touch (SPI3, UMS9230)"

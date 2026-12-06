@@ -131,12 +131,21 @@ findlib() {
 }
 
 LIBS=()
-for LIBNAME in ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib vhfkm.lib; do
-  LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
-done
-for LIBNAME in WdfDriverEntry.lib WdfLdr.lib; do
-  LIBS+=("$(LIBNAME=$LIBNAME findlib "$WDFLIB")")
-done
+ENTRY=FxDriverEntry
+if [ -f "$DRV_DIR/WDM" ]; then
+  ENTRY=DriverEntry
+  echo "mode: WDM (hid minidriver)"
+  for LIBNAME in ntoskrnl.lib hal.lib hid.lib BufferOverflowFastFailK.lib; do
+    LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
+  done
+else
+  for LIBNAME in ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib vhfkm.lib; do
+    LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
+  done
+  for LIBNAME in WdfDriverEntry.lib WdfLdr.lib; do
+    LIBS+=("$(LIBNAME=$LIBNAME findlib "$WDFLIB")")
+  done
+fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -167,7 +176,7 @@ echo "link $NAME.sys"
 EXTRA=()
 ok=0
 for attempt in 1 2 3 4; do
-  if lld-link /nologo /machine:arm64 /driver /subsystem:native,10.0 /entry:FxDriverEntry \
+  if lld-link /nologo /machine:arm64 /driver /subsystem:native,10.0 /entry:$ENTRY \
        /nodefaultlib /dll /release /opt:ref /opt:icf \
        "${OBJS[@]}" "$SHIMOBJ" "${LIBS[@]}" "${EXTRA[@]}" /out:"$OUT/$NAME.sys" > "$OUT/link.log" 2>&1; then
     cat "$OUT/link.log"
