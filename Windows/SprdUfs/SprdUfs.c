@@ -37,7 +37,7 @@ NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
 
     if ((ReadReg(Ctx, HC_HCE) & 1) == 0 || (Hcs & HCS_DP) == 0 || (Hcs & HCS_UCRDY) == 0) {
         KdPrint(("[UFS] Controller not live (HCE/DP/UCRDY), not touching it\n"));
-        return STATUS_NOT_READY;
+        return STATUS_DEVICE_NOT_READY;
     }
 
     // Allocate TRD (1 page, 128-byte aligned for TRD + UCD)
@@ -73,7 +73,7 @@ NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
         KdPrint(("[UFS] Doorbell stuck, giving up\n"));
         MmFreeContiguousMemory(Ctx->BounceBase);
         MmFreeContiguousMemory(Ctx->TrlBase);
-        return STATUS_DEVICE_ERROR;
+        return STATUS_IO_DEVICE_ERROR;
     }
 
     WriteReg(Ctx, HC_UTRLBA, (UINT32)Ctx->TrlPa.QuadPart);
@@ -177,7 +177,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     Ocs = T[2] & 0xFF;
     if (Ocs != 0) {
         KdPrint(("[UFS] OCS %x lun %d op %02x\n", Ocs, Cmd->Lun, Cmd->Cdb[0]));
-        return STATUS_DEVICE_ERROR;
+        return STATUS_IO_DEVICE_ERROR;
     }
 
     Status = U[UCD_OFFSET_RESP + 7];
@@ -189,7 +189,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
         if (Status == SENSE_KEY_NOT_READY) {
             return STATUS_DEVICE_NOT_READY;
         }
-        return STATUS_DEVICE_ERROR;
+        return STATUS_IO_DEVICE_ERROR;
     }
 
     if (Cmd->DataLen != 0 && Dir == 2) {
