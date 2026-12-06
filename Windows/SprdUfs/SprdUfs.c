@@ -20,7 +20,7 @@ static VOID WriteBackInvalidateRange(PVOID Base, SIZE_T Length)
 
 static VOID InvalidateRange(PVOID Base, SIZE_T Length)
 {
-    KeInvalidateAllCaches();
+    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
 }
 
 NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
@@ -48,6 +48,7 @@ NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
     RtlZeroMemory(Ctx->TrlBase, 4096);
     Ctx->TrlPa = MmGetPhysicalAddress(Ctx->TrlBase);
     Ctx->UcdBase = Ctx->TrlBase + 1024; // 128-byte aligned
+    Ctx->UcdPa.QuadPart = Ctx->TrlPa.QuadPart + 1024;
 
     // Allocate bounce buffer (256KB, below 4GB)
     Ctx->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, (PHYSICAL_ADDRESS){0}, HighAddr, (PHYSICAL_ADDRESS){4096}, MmCached);
@@ -168,7 +169,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     WriteReg(Ctx, HC_IS, ReadReg(Ctx, HC_IS)); // Clear interrupts
 
     // Invalidate cache for result
-    KeInvalidateAllCaches();
+    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
 
     Ocs = T[2] & 0xFF;
     if (Ocs != 0) {
@@ -189,7 +190,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     }
 
     if (Cmd->DataLen != 0 && Dir == 2) {
-        KeInvalidateAllCaches();
+        KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
         RtlCopyMemory(Cmd->Data, Bounce, Cmd->DataLen);
     }
 
