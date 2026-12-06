@@ -5,17 +5,22 @@ on:
 
 jobs:
   build-drivers:
-    runs-on: namespace-profile-edk
+    runs-on: windows-latest
     permissions:
       contents: write
     outputs:
       release_tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build drivers with WDK container
+      - name: Install WDK
         run: |
-          docker run --rm -v "${{ github.workspace }}:/src" mcr.microsoft.com/windows/driverkit:10.0.19041.0 \
-            cmd /c "msbuild /src/Windows/ChiponeTouch/ChiponeTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64 && msbuild /src/Windows/SprdUfs/SprdUfs.vcxproj /p:Configuration=Release /p:Platform=ARM64"
+          choco install windows-driver-kit -y --version 10.0.19041.0
+      - name: Build ChiponeTouch
+        run: |
+          msbuild Windows/ChiponeTouch/ChiponeTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64
+      - name: Build SprdUfs
+        run: |
+          msbuild Windows/SprdUfs/SprdUfs.vcxproj /p:Configuration=Release /p:Platform=ARM64
       - name: Collect
         shell: pwsh
         run: |
@@ -34,37 +39,305 @@ jobs:
           prerelease: true
           files: out/*
 
-  build-winpe:
-    needs: build-drivers
-    runs-on: namespace-profile-edk
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full python3-hivex
-      - name: Setup UUP and Patching
-        run: |
-          # ... [Full logic from existing workflow]
-      - name: Inject Drivers
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download ${{ needs.build-drivers.outputs.tag_name }} --repo "$GITHUB_REPOSITORY" --dir drv
-          wimlib-imagex update boot_small.wim 1 --command "add drv /drivers"
-          # Update winpeshl.ini to drvload both .inf files
-      - name: Build ESP
-        run: |
-          # ... [Existing logic]
-
   build-ak3:
     runs-on: namespace-profile-edk
     permissions:
       contents: write
+    env:
+      CLANG38_BIN: /usr/bin/
+      CROSS_COMPILE: llvm-
     steps:
-      - uses: actions/checkout@v4
-      - name: Build Firmware
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Normalize scripts (CRLF to LF, exec bit)
         run: |
-          # ... [Existing logic]
+          find . -path ./.git -prune -o -type f \( -name '*.sh' -o -name '*.sh.inc' -o -name '*.conf' -o -name '*.mk' -o -name '*.makefile' -o -name Makefile -o -name makefile -o -name GNUmakefile -o -name BuildEnv -o -path '*/BinWrappers/*' \) -print0 | xargs -0 sed -i 's/\r$//'
+          find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path '*/BinWrappers/PosixLike/*' \) -print0 | xargs -0 chmod +x
+          chmod +x build.sh
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential python3 python3-pip \
+            uuid-dev libssl-dev device-tree-compiler \
+            clang lld llvm acpica-tools gettext zip
+
+      - name: Generate SimpleInit rootfs object
+        working-directory: GPLDrivers/Library/SimpleInit
+        run: |
+          mkdir -p build root/usr/share/locale
+          for po in po/*.po; do
+            [ -f "$po" ] || continue
+            n="$(basename "$po" .po)"
+            mkdir -p "root/usr/share/locale/$n/LC_MESSAGES"
+            msgfmt -o "root/usr/share/locale/$n/LC_MESSAGES/simple-init.mo" "$po"
+          done
+          NOBUILD=1 bash scripts/gen-rootfs-source.sh "$PWD" "$PWD/build"
+          cd build
+          llvm-objcopy -I binary -O elf64-littleaarch64 -B aarch64 rootfs.bin rootfs_data.o
+
+      - name: Build EDK2 firmware
+        run: |
+          mkdir -p workspace/Conf
+          cp tools/build_rule.txt tools/tools_def.txt workspace/Conf/
+          sed -i 's/\${SOC_PLATFORM}_UEFI\.fd/${CHIP_VERSION}_UEFI.fd/g' Silicon/platform.sh.inc
+          ./build.sh --device x6528 --skip-rootfs-gen
+
+      - name: Pack AnyKernel3 zip
+        run: |
+          FD="$(find workspace/Build -name UMS9230_UEFI.fd | head -n1)"
+          test -f "$FD"
+          test -f tools/BootShim/BootShim.bin
+          cat tools/BootShim/BootShim.bin "$FD" > Image
+          python3 - <<'PY'
+          b = open("Image", "rb").read()
+          assert b[0x38:0x3c] == b"ARMd", "ARM64 magic missing at 0x38"
+          print(f"payload OK: {len(b):#x} bytes")
+          PY
+          cp Image AnyKernel3/Image
+          mkdir -p AnyKernel3/ramdisk AnyKernel3/patch AnyKernel3/modules/system/lib/modules
+          (cd AnyKernel3 && zip -r9 ../UEFI-M5A-AK3.zip . -x '.git*')
+
+      - name: Collect DxeCore symbols
+        run: |
+          DLL="$(find workspace/Build -name DxeCore.dll | head -n1)"
+          if [ -n "$DLL" ]; then llvm-nm -n "$DLL" > DxeCore.syms; else : > DxeCore.syms; fi
+
+      - name: Collect SimpleInit symbols
+        run: |
+          DLL="$(find workspace/Build -name SimpleInitMain.dll | head -n1)"
+          MAP="$(find workspace/Build -name SimpleInitMain.map | head -n1)"
+          if [ -n "$DLL" ]; then cp "$DLL" SimpleInitMain.dll; else : > SimpleInitMain.dll; fi
+          if [ -n "$MAP" ]; then cp "$MAP" SimpleInitMain.map; else : > SimpleInitMain.map; fi
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: uefi-m5a-${{ github.run_number }}
+          name: M5A UEFI build #${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            UEFI-M5A-AK3.zip
+            Image
+            DxeCore.syms
+            SimpleInitMain.dll
+            SimpleInitMain.map
+
+  build-winpe:
+    needs: [build-drivers, build-ak3]
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full python3-hivex
+
+      - name: Pick UUP build
+        id: pick
+        run: |
+          UUID="${{ inputs.uuid }}"
+          if [ -z "$UUID" ]; then
+            curl -fsSL "https://api.uupdump.net/listid.php?search=$(echo '${{ inputs.search }}' | sed 's/ /+/g')&sortByDate=1" -o list.json
+            jq -r '.response.builds[] | "\(.uuid) \(.arch) \(.title)"' list.json | head -20
+            UUID=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].uuid' list.json)
+            TITLE=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].title' list.json)
+          fi
+          test -n "$UUID" && [ "$UUID" != "null" ]
+          echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE:-$UUID}" >> "$GITHUB_OUTPUT"
+
+      - name: Download UUP package and build ISO
+        run: |
+          mkdir uup && cd uup
+          curl -fsSL -o pack.zip "https://uupdump.net/get.php?id=${{ steps.pick.outputs.uuid }}&pack=${{ inputs.lang }}&edition=professional&autodl=2"
+          unzip -q pack.zip
+          chmod +x uup_download_linux.sh
+          ./uup_download_linux.sh
+          ISO=$(find . -maxdepth 2 -iname '*.iso' | head -1)
+          test -n "$ISO"
+          mv "$ISO" ../uup.iso
+          ls -la ../uup.iso
+
+      - name: Extract boot files
+        run: |
+          mkdir iso
+          7z x -oiso uup.iso 'efi' 'boot' 'sources/boot.wim' 'bootmgr' 'bootmgr.efi' > /dev/null
+          ls -la iso iso/sources
+          wimlib-imagex info iso/sources/boot.wim
+
+      - name: Trim boot.wim
+        run: |
+          IDX="${{ inputs.wim_index }}"
+          wimlib-imagex export iso/sources/boot.wim "$IDX" boot_small.wim --compress=LZX --boot
+          wimlib-imagex info boot_small.wim 1 --boot
+          ls -la iso/sources/boot.wim boot_small.wim
+
+      - name: Patch BCD and WinPE registry
+        run: |
+          cat > patch_winpe.py <<'PYEOF'
+          import re
+          import struct
+          import sys
+          import hivex
+
+          def mask(v):
+              return v & 0xFFFFFFFF
+
+          def patch_bcd(path, n):
+              h = hivex.Hivex(path, write=True)
+              objs = h.node_get_child(h.root(), "Objects")
+              done = 0
+              for obj in h.node_children(objs):
+                  desc = h.node_get_child(obj, "Description")
+                  if not desc:
+                      continue
+                  t = mask(h.value_dword(h.node_get_value(desc, "Type")))
+                  if (t & 0xF0F00000) != 0x10200000:
+                      continue
+                  elems = h.node_get_child(obj, "Elements")
+                  if not elems:
+                      elems = h.node_add_child(obj, "Elements")
+                  el = h.node_get_child(elems, "25000060")
+                  if not el:
+                      el = h.node_add_child(elems, "25000060")
+                  h.node_set_value(el, {"key": "Element", "t": 3, "value": struct.pack("<Q", n)})
+                  for eid in ("16000049", "16000048"):
+                      fl = h.node_get_child(elems, eid)
+                      if not fl:
+                          fl = h.node_add_child(elems, eid)
+                      h.node_set_value(fl, {"key": "Element", "t": 3, "value": b"\x01"})
+                  done += 1
+              h.commit(None)
+              print(path, "loader entries patched:", done)
+              if done == 0:
+                  sys.exit(1)
+
+          def patch_system(path):
+              h = hivex.Hivex(path, write=True)
+              node = h.root()
+              for part in ("ControlSet001", "Control", "CrashControl"):
+                  child = h.node_get_child(node, part)
+                  if not child:
+                      child = h.node_add_child(node, part)
+                  node = child
+              h.node_set_value(node, {"key": "DisplayParameters", "t": 4, "value": struct.pack("<I", 1)})
+              h.node_set_value(node, {"key": "AutoReboot", "t": 4, "value": struct.pack("<I", 0)})
+              pat = re.compile(r"\$windows\.~bt\\windows".encode("utf-16le"), re.I)
+              rep = "Windows".encode("utf-16le")
+              stack = [(h.root(), "")]
+              fixed = 0
+              while stack:
+                  nd, pth = stack.pop()
+                  for v in h.node_values(nd):
+                      raw = h.value_value(v)
+                      data = [x for x in raw if isinstance(x, bytes)]
+                      if not data or not pat.search(data[0]):
+                          continue
+                      vt = [x for x in h.value_type(v) if x in (1, 2, 7)]
+                      t = vt[0] if vt else 1
+                      key = h.value_key(v)
+                      print("fix", pth, key)
+                      h.node_set_value(nd, {"key": key, "t": t, "value": pat.sub(rep, data[0])})
+                      fixed += 1
+                  for c in h.node_children(nd):
+                      stack.append((c, pth + "\\" + h.node_name(c)))
+              h.commit(None)
+              print(path, "CrashControl patched, target path values fixed:", fixed)
+
+          if sys.argv[1] == "bcd":
+              for f in sys.argv[3:]:
+                  patch_bcd(f, int(sys.argv[2]))
+          else:
+              patch_system(sys.argv[2])
+          PYEOF
+          if [ "${{ inputs.numproc }}" != "0" ]; then
+            python3 patch_winpe.py bcd "${{ inputs.numproc }}" $(find iso -iname bcd -type f)
+          fi
+          wimlib-imagex extract boot_small.wim 1 /Windows/System32/config/SYSTEM --dest-dir=hive
+          python3 patch_winpe.py system hive/SYSTEM
+          wimlib-imagex update boot_small.wim 1 --command "add hive/SYSTEM /Windows/System32/config/SYSTEM"
+          wimlib-imagex info boot_small.wim 1 --boot
+          wimlib-imagex info boot_small.wim
+
+      - name: Add drivers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^drivers-' | sort -t- -k2 -n | tail -1 || true)
+          echo "drivers release: ${TAG:-none}"
+          if [ -n "$TAG" ]; then
+            mkdir -p drv
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv
+            ls -la drv
+            wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
+            python3 - <<'PYEOF'
+            import os
+            p = "shl/winpeshl.ini"
+            lines = [
+              "%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\ChiponeTouch\\ChiponeTouch.inf",
+              "%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\SprdUfs\\SprdUfs.inf"
+            ]
+            if os.path.exists(p):
+                raw = open(p, "rb").read()
+                enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+                txt = raw.decode(enc).replace("\r\n", "\n")
+                out = []
+                done = False
+                for l in txt.split("\n"):
+                    out.append(l)
+                    if l.strip().lower() == "[launchapps]" and not done:
+                        for line in lines:
+                            out.append(line)
+                        done = True
+                if not done:
+                    out = ["[LaunchApps]"] + lines + out
+                txt = "\n".join(out)
+            else:
+                os.makedirs("shl", exist_ok=True)
+                enc = "utf-8"
+                txt = "[LaunchApps]\n" + "\n".join(lines) + "\n%SYSTEMDRIVE%\\sources\\setup.exe\n"
+            open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
+            print(open(p, "rb").read().decode(enc, "ignore"))
+            PYEOF
+            wimlib-imagex update boot_small.wim 1 --command "add drv /drivers" --command "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+            wimlib-imagex info boot_small.wim 1 --boot
+          fi
+
+      - name: Build ESP image
+        run: |
+          truncate -s "${{ inputs.esp_mb }}M" winesp.img
+          mkfs.vfat -F 32 -n WINESP winesp.img
+          mmd -i winesp.img ::/sources
+          mcopy -s -i winesp.img iso/efi ::/
+          [ -d iso/boot ] && mcopy -s -i winesp.img iso/boot ::/
+          [ -f iso/bootmgr.efi ] && mcopy -i winesp.img iso/bootmgr.efi ::/
+          [ -f iso/bootmgr ] && mcopy -i winesp.img iso/bootmgr ::/
+          mcopy -i winesp.img boot_small.wim ::/sources/boot.wim
+          mdir -/ -i winesp.img :: | tail -40
+
+      - name: Compress
+        run: |
+          xz -9e -T0 -k winesp.img
+          sha256sum winesp.img.xz > winesp.img.xz.sha256
+          ls -la winesp.img.xz
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: winpe-esp-${{ github.run_number }}
+          name: WinPE ARM64 ESP #${{ github.run_number }}
+          prerelease: true
+          body: |
+            ${{ steps.pick.outputs.title }} (uup ${{ steps.pick.outputs.uuid }})
+            boot.wim index ${{ inputs.wim_index }}, LZX, boot flag set
+            xz -d winesp.img.xz
+            spd_dump ... write_part winesp winesp.img
+          files: |
+            winesp.img.xz
+            winesp.img.xz.sha256
