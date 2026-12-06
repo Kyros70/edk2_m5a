@@ -237,27 +237,59 @@ STATIC VOID ClearReadyFlag (VOID)
   }
 }
 
+STATIC BOOLEAN ProgReadByte (UINT32 Reg, UINT8 *Val)
+{
+  UINT8  Wr[6];
+  UINT8  Rd[6];
+
+  ZeroMem (Wr, sizeof (Wr));
+  ZeroMem (Rd, sizeof (Rd));
+  Wr[0] = 0x61;
+  Wr[1] = (UINT8)(Reg >> 16);
+  Wr[2] = (UINT8)(Reg >> 8);
+  Wr[3] = (UINT8)Reg;
+  if (!SpiXfer (Wr, Rd, sizeof (Wr))) {
+    return FALSE;
+  }
+
+  *Val = Rd[5];
+  return TRUE;
+}
+
 STATIC VOID TpReset (VOID)
 {
-  /* same sequence as the stock driver: 1ms high, 10ms low, then high */
-  mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
-  MicroSecondDelay (1000);
-  mGpio->Set (GPIO_TP_RST, FALSE);
-  MicroSecondDelay (10000);
-  mGpio->Set (GPIO_TP_RST, TRUE);
-  MicroSecondDelay (40000);
-  {
-    UINT8  Wr[5];
-    UINT8  Rd[5];
+  STATIC CONST UINT8  Magic[4] = { 0xCC, 0x33, 0x55, 0x5A };
+  UINTN               Try;
+  UINT8               Mode;
+  UINT8               Rd4[4];
+  UINT8               Wr[5];
+  UINT8               Rd[5];
 
-    Wr[0] = 0x60;
-    Wr[1] = 0x03;
-    Wr[2] = 0x00;
-    Wr[3] = 0x10;
-    Wr[4] = 0x03;
-    SpiXfer (Wr, Rd, sizeof (Wr));
-    MicroSecondDelay (30000);
+  /* vendor cts_enter_program_mode: reset, magic number, expect PRG boot mode (2) */
+  for (Try = 0; Try < 5; Try++) {
+    mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
+    MicroSecondDelay (1000);
+    mGpio->Set (GPIO_TP_RST, FALSE);
+    MicroSecondDelay (10000);
+    mGpio->Set (GPIO_TP_RST, TRUE);
+    MicroSecondDelay (40000);
+
+    Mode = 0xFF;
+    SpiXfer (Magic, Rd4, sizeof (Magic));
+    MicroSecondDelay (5000);
+    if (ProgReadByte (0x30011, &Mode) && ((Mode & 7) == 2)) {
+      break;
+    }
   }
+
+  /* vendor cts_enter_normal_mode: BOOT_MODE (0x30010) = SRAM (3) */
+  Wr[0] = 0x60;
+  Wr[1] = 0x03;
+  Wr[2] = 0x00;
+  Wr[3] = 0x10;
+  Wr[4] = 0x03;
+  SpiXfer (Wr, Rd, sizeof (Wr));
+  MicroSecondDelay (30000);
   MicroSecondDelay (300000);
 }
 
