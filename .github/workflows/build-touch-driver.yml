@@ -20,7 +20,22 @@ jobs:
 
       - name: Build ChiponeTouch.sys
         run: |
-          bash Windows/build-driver.sh Windows/ChiponeTouch ChiponeTouch
+          rc=0
+          bash Windows/build-driver.sh Windows/ChiponeTouch ChiponeTouch > build.log 2>&1 || rc=$?
+          cat build.log
+          if [ "$rc" -ne 0 ]; then
+            python3 - <<'PYEOF'
+          import re
+          lines = open("build.log", errors="replace").read().splitlines()
+          bad = [l for l in lines if re.search(r"error|not found|undefined|cannot|fatal", l, re.I)]
+          chunks = [bad[:25], lines[-25:]]
+          for i, c in enumerate(chunks):
+              msg = "\n".join(c)[:3500]
+              msg = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print("::error title=build log part %d::%s" % (i, msg))
+          PYEOF
+          fi
+          exit $rc
 
       - name: Collect
         run: |
