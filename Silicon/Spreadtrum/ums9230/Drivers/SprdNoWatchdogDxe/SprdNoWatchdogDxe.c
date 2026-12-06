@@ -1,5 +1,35 @@
 #include <Uefi.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/IoLib.h>
+#include <Library/DebugLib.h>
+
+#define SPRD_AON_BASE          0x64000000
+#define SPRD_AON_EB_SET        0x1000
+#define SPRD_APCPU_WDG_EB_REG  (SPRD_AON_BASE + 0x08)
+#define SPRD_APCPU_WDG_EB_BIT  BIT30
+#define SPRD_ACWDG_RTC_EB_REG  (SPRD_AON_BASE + 0x18)
+#define SPRD_ACWDG_RTC_EB_BIT  BIT8
+
+#define SPRD_WDT_BASE          0x644E0000
+#define SPRD_WDT_CTRL          0x08
+#define SPRD_WDT_LOCK          0x20
+#define SPRD_WDT_UNLOCK_KEY    0xE551
+
+STATIC
+VOID
+SprdDisableSocWatchdog (
+  VOID
+  )
+{
+  MmioWrite32 (SPRD_APCPU_WDG_EB_REG + SPRD_AON_EB_SET, SPRD_APCPU_WDG_EB_BIT);
+  MmioWrite32 (SPRD_ACWDG_RTC_EB_REG + SPRD_AON_EB_SET, SPRD_ACWDG_RTC_EB_BIT);
+
+  DEBUG ((DEBUG_ERROR, "SPRD-WDT: CTRL before 0x%x\n", MmioRead32 (SPRD_WDT_BASE + SPRD_WDT_CTRL)));
+  MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_LOCK, SPRD_WDT_UNLOCK_KEY);
+  MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_CTRL, 0);
+  MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_LOCK, 0);
+  DEBUG ((DEBUG_ERROR, "SPRD-WDT: CTRL after 0x%x\n", MmioRead32 (SPRD_WDT_BASE + SPRD_WDT_CTRL)));
+}
 
 STATIC
 EFI_STATUS
@@ -23,6 +53,7 @@ SprdNoWatchdogEntryPoint (
 {
   UINT32  Crc;
 
+  SprdDisableSocWatchdog ();
   gBS->SetWatchdogTimer (0, 0, 0, NULL);
   gBS->SetWatchdogTimer = SprdSetWatchdogTimerNop;
   gBS->Hdr.CRC32        = 0;
