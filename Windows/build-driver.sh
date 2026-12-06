@@ -143,7 +143,7 @@ mkdir -p "$OUT"
 
 CFLAGS=(
   --driver-mode=cl --target=aarch64-pc-windows-msvc /c /w /GS- /Gy /Gw /O1 /Zl
-  /I"$DRV_DIR" /I"$KMINC/crt" /I"$KMINC" /I"$SHAREDINC" /I"$WDFINC" /I"$SHIM" /I"$CASE"
+  -Wno-invalid-token-paste /I"$DRV_DIR" /I"$KMINC/crt" /I"$KMINC" /I"$SHAREDINC" /I"$WDFINC" /I"$SHIM" /I"$CASE"
   /D_WIN64 /D_ARM64_ /DARM64 /D_KERNEL_MODE=1 /DNDEBUG /D_NO_CRT_STDIO_INLINE=1
   /DNTDDI_VERSION=0x0A000007 /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 /DWINNT=1
   /DPOOL_NX_OPTIN=1 /DDEPRECATE_DDK_FUNCTIONS=1

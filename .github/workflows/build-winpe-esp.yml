@@ -160,21 +160,23 @@ jobs:
           wimlib-imagex info boot_small.wim 1 --boot
           wimlib-imagex info boot_small.wim
 
-      - name: Add touch driver
+      - name: Add Windows drivers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^touch-driver-' | sort -t- -k3 -n | tail -1 || true)
-          echo "touch driver release: ${TAG:-none}"
+          echo "drivers release: ${TAG:-none}"
           if [ -n "$TAG" ]; then
             mkdir -p drv
-            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*'
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
             ls -la drv
             wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
             python3 - <<'PYEOF'
+          import glob
           import os
+
           p = "shl/winpeshl.ini"
-          line = "%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\ChiponeTouch\\ChiponeTouch.inf"
+          lines = ["%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\" + os.path.basename(i) for i in sorted(glob.glob("drv/*.inf"))]
           if os.path.exists(p):
               raw = open(p, "rb").read()
               enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
@@ -184,19 +186,19 @@ jobs:
               for l in txt.split("\n"):
                   out.append(l)
                   if l.strip().lower() == "[launchapps]" and not done:
-                      out.append(line)
+                      out.extend(lines)
                       done = True
               if not done:
-                  out = ["[LaunchApps]", line] + out
+                  out = ["[LaunchApps]"] + lines + out
               txt = "\n".join(out)
           else:
               os.makedirs("shl", exist_ok=True)
               enc = "utf-8"
-              txt = "[LaunchApps]\n" + line + "\n%SYSTEMDRIVE%\\sources\\setup.exe\n"
+              txt = "[LaunchApps]\n" + "\n".join(lines) + "\n%SYSTEMDRIVE%\\sources\\setup.exe\n"
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
-            wimlib-imagex update boot_small.wim 1 --command "add drv /drivers/ChiponeTouch" --command "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+            wimlib-imagex update boot_small.wim 1 --command "add drv /drivers" --command "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
             wimlib-imagex info boot_small.wim 1 --boot
           fi
 
