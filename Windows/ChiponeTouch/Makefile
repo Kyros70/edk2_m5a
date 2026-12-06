@@ -1,11 +1,11 @@
 # Cross-compile KMDF driver with clang-cl + Windows SDK/WDK from NuGet
 # Requires: clang, lld, python3, nuget (or download SDK/WDK zips)
 
-SDK_VERSION = 10.0.19041.0
-WDK_VERSION = 10.0.19041.0
+SDK_VERSION = 10.0.19041
+WDK_VERSION = 10.0.19041
 
-SDK_URL = https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK/$(SDK_VERSION)
-WDK_URL = https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK/$(WDK_VERSION)
+SDK_URL = https://globalcdn.nuget.org/packages/microsoft.windows.sdk.$(SDK_VERSION).nupkg?packageVersion=$(SDK_VERSION)
+WDK_URL = https://globalcdn.nuget.org/packages/microsoft.windows.wdk.$(WDK_VERSION).nupkg?packageVersion=$(WDK_VERSION)
 
 BUILD_DIR = build
 SDK_DIR = $(BUILD_DIR)/sdk
