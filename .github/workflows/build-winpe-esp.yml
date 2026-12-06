@@ -169,7 +169,7 @@ jobs:
           if [ -n "$TAG" ]; then
             mkdir -p drv
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
-            sed 's/$/\r/' Windows/winpe/diag.cmd > drv/diag.cmd
+            gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > drv/diag.cmd
             ls -la drv
             wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
             python3 - <<'PYEOF'
