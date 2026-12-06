@@ -1,4 +1,5 @@
 # SoC DXE drivers
+Silicon/Spreadtrum/ums9230/Drivers/SprdNoWatchdogDxe/SprdNoWatchdogDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdClockDxe/SprdClockDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdGpioDxe/SprdGpioDxe.inf
 Platform/Infinix/ums9230/x6528/Drivers/SprdButtonDxe/SprdButtonDxe.inf
