@@ -78,12 +78,72 @@ echo "km lib       : $KMLIB"
 echo "wdf lib      : $WDFLIB"
 echo "sal.h        : ${HAVE_SAL:-shim}"
 
+CASE="$CACHE/case"
+rm -rf "$CASE"
+mkdir -p "$CASE"
+python3 - "$CASE" "$KMINC/crt" "$KMINC" "$SHAREDINC" "$WDFINC" "$SHIM" <<'PYEOF'
+import os
+import re
+import sys
+
+shim = sys.argv[1]
+dirs = [d for d in sys.argv[2:] if os.path.isdir(d)]
+idx = {}
+exact = set()
+for d in dirs:
+    for root, _, files in os.walk(d):
+        for f in files:
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, d).replace(os.sep, "/")
+            exact.add(rel)
+            idx.setdefault(rel.lower(), full)
+pat = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
+made = 0
+for d in dirs:
+    for root, _, files in os.walk(d):
+        for f in files:
+            if not f.lower().endswith((".h", ".hpp", ".inl", ".inc")):
+                continue
+            try:
+                txt = open(os.path.join(root, f), errors="replace").read()
+            except OSError:
+                continue
+            for inc in pat.findall(txt):
+                inc = inc.replace("\\", "/")
+                if inc in exact:
+                    continue
+                full = idx.get(inc.lower())
+                if full is None:
+                    continue
+                dst = os.path.join(shim, inc)
+                if not os.path.lexists(dst):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    os.symlink(full, dst)
+                    made += 1
+print("case shim links:", made)
+PYEOF
+
+findlib() {
+  local f
+  f="$(find "$@" -type f -iname "$LIBNAME" 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || { echo "library $LIBNAME not found"; exit 1; }
+  echo "$f"
+}
+
+LIBS=()
+for LIBNAME in ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib vhfkm.lib; do
+  LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
+done
+for LIBNAME in WdfDriverEntry.lib WdfLdr.lib; do
+  LIBS+=("$(LIBNAME=$LIBNAME findlib "$WDFLIB")")
+done
+
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
 CFLAGS=(
   --driver-mode=cl --target=aarch64-pc-windows-msvc /c /w /GS- /Gy /Gw /O1 /Zl
-  /I"$DRV_DIR" /I"$KMINC/crt" /I"$KMINC" /I"$SHAREDINC" /I"$WDFINC" /I"$SHIM"
+  /I"$DRV_DIR" /I"$KMINC/crt" /I"$KMINC" /I"$SHAREDINC" /I"$WDFINC" /I"$SHIM" /I"$CASE"
   /D_WIN64 /D_KERNEL_MODE=1 /DNDEBUG /D_NO_CRT_STDIO_INLINE=1
   /DNTDDI_VERSION=0x0A000007 /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 /DWINNT=1
   /DPOOL_NX_OPTIN=1 /DDEPRECATE_DDK_FUNCTIONS=1
@@ -103,8 +163,6 @@ done
 echo "link $NAME.sys"
 lld-link /nologo /machine:arm64 /driver /subsystem:native,10.0 /entry:FxDriverEntry \
   /nodefaultlib /dll /release /opt:ref /opt:icf \
-  /libpath:"$KMLIB" /libpath:"$WDFLIB" \
-  ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib WdfDriverEntry.lib WdfLdr.lib vhfkm.lib \
-  "${OBJS[@]}" /out:"$OUT/$NAME.sys"
+  "${OBJS[@]}" "${LIBS[@]}" /out:"$OUT/$NAME.sys"
 
 ls -l "$OUT/$NAME.sys"
