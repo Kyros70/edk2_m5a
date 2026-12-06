@@ -5,31 +5,28 @@ on:
 
 jobs:
   build-drivers:
-    runs-on: windows-latest
+    runs-on: namespace-profile-edk
     permissions:
       contents: write
     outputs:
       release_tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install WDK
+      - name: Install build tools
         run: |
-          choco install windows-driver-kit -y --version 10.0.19041.0
+          sudo apt-get update
+          sudo apt-get install -y clang lld wget unzip python3
       - name: Build ChiponeTouch
         run: |
-          msbuild Windows/ChiponeTouch/ChiponeTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64
+          make -C Windows/ChiponeTouch
       - name: Build SprdUfs
         run: |
-          msbuild Windows/SprdUfs/SprdUfs.vcxproj /p:Configuration=Release /p:Platform=ARM64
+          make -C Windows/SprdUfs
       - name: Collect
-        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item Windows/ChiponeTouch/ARM64/Release/ChiponeTouch.sys out/ -Force
-          Copy-Item Windows/ChiponeTouch/ChiponeTouch.inf out/ -Force
-          Copy-Item Windows/SprdUfs/ARM64/Release/SprdUfs.sys out/ -Force
-          Copy-Item Windows/SprdUfs/SprdUfs.inf out/ -Force
-          Get-ChildItem out
+          mkdir -p out
+          cp Windows/ChiponeTouch/build/ChiponeTouch.sys Windows/ChiponeTouch/ChiponeTouch.inf out/
+          cp Windows/SprdUfs/build/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
       - name: Release
         id: release
         uses: softprops/action-gh-release@v2
