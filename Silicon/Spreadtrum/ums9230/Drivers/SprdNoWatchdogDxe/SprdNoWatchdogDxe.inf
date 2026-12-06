@@ -1,0 +1,20 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = SprdNoWatchdogDxe
+  FILE_GUID                      = 88003B66-4694-4B86-BEF1-89428CEBFC1A
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SprdNoWatchdogEntryPoint
+
+[Sources]
+  SprdNoWatchdogDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+
+[Depex]
+  TRUE
