@@ -36,6 +36,29 @@ SprdUfsEvtDeviceAdd(
 
     ctx = GetDeviceContext(device);
 
+    {
+        WDF_OBJECT_ATTRIBUTES timerAttr;
+        WDF_TIMER_CONFIG timerConfig;
+        WDF_OBJECT_ATTRIBUTES lockAttr;
+
+        WDF_OBJECT_ATTRIBUTES_INIT(&timerAttr);
+        timerAttr.ParentObject = device;
+        WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, SprdUfsWatchdogTimer, 5000);
+        status = WdfTimerCreate(&timerConfig, &timerAttr, &ctx->WatchdogTimer);
+        if (!NT_SUCCESS(status)) {
+            KdPrint(("[UFS] WdfTimerCreate failed %x\n", status));
+            return status;
+        }
+
+        WDF_OBJECT_ATTRIBUTES_INIT(&lockAttr);
+        lockAttr.ParentObject = device;
+        status = WdfSpinLockCreate(&lockAttr, &ctx->SpinLock);
+        if (!NT_SUCCESS(status)) {
+            KdPrint(("[UFS] WdfSpinLockCreate failed %x\n", status));
+            return status;
+        }
+    }
+
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
     queueConfig.EvtIoRead = SprdUfsEvtIoRead;
     queueConfig.EvtIoWrite = SprdUfsEvtIoWrite;
@@ -90,25 +113,6 @@ SprdUfsEvtPrepareHardware(
     if (ctx->MmioBase == NULL) {
         KdPrint(("[UFS] UFS registers not found in resources\n"));
         return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-
-    WDF_OBJECT_ATTRIBUTES timerAttr;
-    WDF_TIMER_CONFIG timerConfig;
-    WDF_OBJECT_ATTRIBUTES_INIT(&timerAttr);
-    timerAttr.ParentObject = Device;
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&timerConfig, SprdUfsWatchdogTimer, 5000);
-    status = WdfTimerCreate(&timerConfig, &timerAttr, &ctx->WatchdogTimer);
-    if (!NT_SUCCESS(status)) {
-        KdPrint(("[UFS] WdfTimerCreate failed %x\n", status));
-        return status;
-    }
-
-    WDF_SPINLOCK_CONFIG spinConfig;
-    WDF_SPINLOCK_CONFIG_INIT(&spinConfig);
-    status = WdfSpinLockCreate(&spinConfig, &ctx->SpinLock);
-    if (!NT_SUCCESS(status)) {
-        KdPrint(("[UFS] WdfSpinLockCreate failed %x\n", status));
-        return status;
     }
 
     return STATUS_SUCCESS;
