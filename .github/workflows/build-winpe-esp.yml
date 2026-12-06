@@ -198,7 +198,7 @@ jobs:
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
-            wimlib-imagex update boot_small.wim 1 --command "add drv /drivers" --command "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+            printf 'add drv /drivers\nadd shl/winpeshl.ini /Windows/System32/winpeshl.ini\n' | wimlib-imagex update boot_small.wim 1
             wimlib-imagex info boot_small.wim 1 --boot
           fi
 
