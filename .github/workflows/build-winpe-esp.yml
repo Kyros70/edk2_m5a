@@ -169,6 +169,7 @@ jobs:
           if [ -n "$TAG" ]; then
             mkdir -p drv
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
+            sed 's/$/\r/' Windows/winpe/diag.cmd > drv/diag.cmd
             ls -la drv
             wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
             python3 - <<'PYEOF'
@@ -176,7 +177,7 @@ jobs:
           import os
 
           p = "shl/winpeshl.ini"
-          lines = ["%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\" + os.path.basename(i) for i in sorted(glob.glob("drv/*.inf"))]
+          lines = ["%SYSTEMROOT%\\System32\\cmd.exe, /c X:\\drivers\\diag.cmd"]
           if os.path.exists(p):
               raw = open(p, "rb").read()
               enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
