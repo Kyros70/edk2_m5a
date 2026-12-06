@@ -12,19 +12,19 @@ jobs:
       release_tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install build tools
+      - name: Build drivers with WDK container
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mingw-w64-tools binutils-mingw-w64-x86-64
-      - name: Build
-        run: |
-          make -C Windows/ChiponeTouch PLATFORM=ARM64
-          make -C Windows/SprdUfs PLATFORM=ARM64
+          docker run --rm -v "${{ github.workspace }}:/src" mcr.microsoft.com/windows/driverkit:10.0.19041.0 \
+            cmd /c "msbuild /src/Windows/ChiponeTouch/ChiponeTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64 && msbuild /src/Windows/SprdUfs/SprdUfs.vcxproj /p:Configuration=Release /p:Platform=ARM64"
       - name: Collect
+        shell: pwsh
         run: |
-          mkdir -p out
-          cp Windows/ChiponeTouch/ChiponeTouch.sys Windows/ChiponeTouch/ChiponeTouch.inf out/
-          cp Windows/SprdUfs/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item Windows/ChiponeTouch/ARM64/Release/ChiponeTouch.sys out/ -Force
+          Copy-Item Windows/ChiponeTouch/ChiponeTouch.inf out/ -Force
+          Copy-Item Windows/SprdUfs/ARM64/Release/SprdUfs.sys out/ -Force
+          Copy-Item Windows/SprdUfs/SprdUfs.inf out/ -Force
+          Get-ChildItem out
       - name: Release
         id: release
         uses: softprops/action-gh-release@v2
