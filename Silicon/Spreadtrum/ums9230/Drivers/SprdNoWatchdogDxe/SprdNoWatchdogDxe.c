@@ -15,6 +15,8 @@
 #define SPRD_WDT_LOCK          0x20
 #define SPRD_WDT_UNLOCK_KEY    0xE551
 
+STATIC EFI_EVENT  mWatchdogTimerEvent;
+
 STATIC
 VOID
 SprdDisableSocWatchdog (
@@ -29,6 +31,17 @@ SprdDisableSocWatchdog (
   MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_CTRL, 0);
   MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_LOCK, 0);
   DEBUG ((DEBUG_ERROR, "SPRD-WDT: CTRL after 0x%x\n", MmioRead32 (SPRD_WDT_BASE + SPRD_WDT_CTRL)));
+}
+
+STATIC
+VOID
+EFIAPI
+WatchdogReDisableTimer (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  SprdDisableSocWatchdog ();
 }
 
 STATIC
@@ -52,6 +65,7 @@ SprdNoWatchdogEntryPoint (
   )
 {
   UINT32  Crc;
+  EFI_STATUS  Status;
 
   SprdDisableSocWatchdog ();
   gBS->SetWatchdogTimer (0, 0, 0, NULL);
@@ -60,5 +74,12 @@ SprdNoWatchdogEntryPoint (
   Crc                   = 0;
   gBS->CalculateCrc32 (gBS, gBS->Hdr.HeaderSize, &Crc);
   gBS->Hdr.CRC32 = Crc;
+
+  // Periodic timer to re-disable watchdogs every 30 seconds (TrustZone may re-arm)
+  Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, WatchdogReDisableTimer, NULL, &mWatchdogTimerEvent);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->SetTimer (mWatchdogTimerEvent, TimerPeriodic, 300000000); // 30 sec in 100ns units
+  }
+
   return EFI_SUCCESS;
 }

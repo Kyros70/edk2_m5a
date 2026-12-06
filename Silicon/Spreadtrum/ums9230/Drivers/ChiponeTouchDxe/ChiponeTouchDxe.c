@@ -265,6 +265,13 @@ STATIC VOID TpReset (VOID)
   UINT8               Wr[5];
   UINT8               Rd[5];
 
+  /* Allow re-reset on every call (e.g. after forced reboot resume) */
+  mResetDone = FALSE;
+  mFailCount = 0;
+
+  /* Ensure IRQ is input (may be left in unknown state after forced reboot) */
+  mGpio->DirectionInput (GPIO_TP_IRQ);
+
   /* vendor cts_enter_program_mode: reset, magic number, expect PRG boot mode (2) */
   for (Try = 0; Try < 5; Try++) {
     mGpio->DirectionOutput (GPIO_TP_RST, TRUE);
