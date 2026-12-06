@@ -160,9 +160,37 @@ for src in $SOURCES; do
   OBJS+=("$obj")
 done
 
+SHIMOBJ="$OUT/intrin_shim.obj"
+"$CLANG" --driver-mode=cl --target=aarch64-pc-windows-msvc /c /w /GS- /O1 /Zl "/Fo$SHIMOBJ" "$ROOT/shim/intrin_shim.c"
+
 echo "link $NAME.sys"
-lld-link /nologo /machine:arm64 /driver /subsystem:native,10.0 /entry:FxDriverEntry \
-  /nodefaultlib /dll /release /opt:ref /opt:icf \
-  "${OBJS[@]}" "${LIBS[@]}" /out:"$OUT/$NAME.sys"
+EXTRA=()
+ok=0
+for attempt in 1 2 3 4; do
+  if lld-link /nologo /machine:arm64 /driver /subsystem:native,10.0 /entry:FxDriverEntry \
+       /nodefaultlib /dll /release /opt:ref /opt:icf \
+       "${OBJS[@]}" "$SHIMOBJ" "${LIBS[@]}" "${EXTRA[@]}" /out:"$OUT/$NAME.sys" > "$OUT/link.log" 2>&1; then
+    cat "$OUT/link.log"
+    ok=1
+    break
+  fi
+  cat "$OUT/link.log"
+  syms="$(sed -n 's/^lld-link: error: undefined symbol: //p' "$OUT/link.log" | sort -u)"
+  [ -n "$syms" ] || break
+  added=0
+  for sym in $syms; do
+    lib="$(llvm-nm --defined-only -A "$KMLIB"/*.lib "$WDFLIB"/*.lib 2>/dev/null | grep -E " [A-Za-z] ${sym}\$" | head -n1 | cut -d: -f1 || true)"
+    if [ -n "$lib" ]; then
+      case " ${EXTRA[*]:-} " in
+        *" $lib "*) ;;
+        *) EXTRA+=("$lib"); added=1; echo "adding $(basename "$lib") for $sym" ;;
+      esac
+    else
+      echo "no library defines $sym"
+    fi
+  done
+  [ "$added" -eq 1 ] || break
+done
+[ "$ok" -eq 1 ] || { echo "link failed"; exit 1; }
 
 ls -l "$OUT/$NAME.sys"
