@@ -1,6 +1,10 @@
+/*
+ * ChiponeTouch.c - Chipone ICNL9916C (TDDI) touch on SPI3, UMS9230 / FreeYond M5A
+ * Pure WDM HID minidriver (no KMDF / VHF). Polls the TCS frame over SPI3.
+ * Progress counters are written to HKLM\\SOFTWARE\\ChiponeTouch for diag.cmd.
+ */
 #include <ntddk.h>
-#include <wdf.h>
-#include <vhf.h>
+#include <hidport.h>
 #include "HidDescriptor.h"
 
 #define TAG 'hCpS'
@@ -51,6 +55,14 @@
 #define R_CTL11    0x60
 #define FIFO_SZ    32
 
+
+#define PA_SPI3   0x20150000ULL
+#define PA_APB    0x20000000ULL
+#define PA_CLK    0x20010000ULL
+#define PA_GPIO   0x641B0000ULL
+#define MAP_SIZE  0x1000
+#define LOG_KEY   L"\\Registry\\Machine\\SOFTWARE\\ChiponeTouch"
+
 #pragma pack(push, 1)
 typedef struct _FINGER {
     UCHAR  Tip;
@@ -67,35 +79,44 @@ typedef struct _TOUCH_REPORT {
 #pragma pack(pop)
 
 typedef struct _DEV_CTX {
+    PDEVICE_OBJECT Fdo;
+    PDEVICE_OBJECT Next;
     PUCHAR      Spi;
     PUCHAR      Apb;
     PUCHAR      Clk;
     PUCHAR      Gpio;
-    WDFTIMER    Timer;
-    WDFWORKITEM ResetItem;
-    VHFHANDLE   Vhf;
+    IO_CSQ      Csq;
+    LIST_ENTRY  IrpList;
+    KSPIN_LOCK  IrpLock;
+    KSPIN_LOCK  StateLock;
+    PETHREAD    Thread;
+    KEVENT      Stop;
+    BOOLEAN     Started;
+    BOOLEAN     HaveLatest;
+    TOUCH_REPORT Latest;
     USHORT      ReadCmd;
     ULONG       FailCount;
     BOOLEAN     ResetDone;
-    volatile LONG Busy;
+    LONG        Frames;
+    LONG        Fails;
+    LONG        Reports;
+    LONG        Resets;
+    ULONG       LastRx;
     UCHAR       Tx[FRAME_SIZ];
     UCHAR       Rx[FRAME_SIZ];
     UCHAR       Prev[MAX_TOUCH];
     UCHAR       PrevCount;
 } DEV_CTX, *PDEV_CTX;
 
-WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEV_CTX, GetCtx)
+static const HID_DESCRIPTOR g_HidDesc = {
+    0x09, 0x21, 0x0100, 0x00, 0x01,
+    { { 0x22, (USHORT)sizeof(g_HidDescriptor) } }
+};
 
-DRIVER_INITIALIZE DriverEntry;
-EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
-EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
-EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
-EVT_WDF_DEVICE_D0_ENTRY EvtD0Entry;
-EVT_WDF_DEVICE_D0_EXIT EvtD0Exit;
-EVT_WDF_OBJECT_CONTEXT_CLEANUP EvtCleanup;
-EVT_WDF_TIMER EvtTimer;
-EVT_WDF_WORKITEM EvtResetItem;
-EVT_VHF_ASYNC_OPERATION EvtVhfGetFeature;
+static VOID LogVal(PCWSTR Name, ULONG V)
+{
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Name, REG_DWORD, &V, sizeof(V));
+}
 
 static VOID SleepMs(ULONG Ms)
 {
@@ -334,10 +355,80 @@ static VOID ClearReadyFlag(PDEV_CTX C)
     }
 }
 
+
+/* ---------- cancel-safe read queue ---------- */
+
+static VOID CsqInsert(PIO_CSQ Csq, PIRP Irp)
+{
+    PDEV_CTX C = CONTAINING_RECORD(Csq, DEV_CTX, Csq);
+    InsertTailList(&C->IrpList, &Irp->Tail.Overlay.ListEntry);
+}
+static VOID CsqRemove(PIO_CSQ Csq, PIRP Irp)
+{
+    UNREFERENCED_PARAMETER(Csq);
+    RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+}
+static PIRP CsqPeek(PIO_CSQ Csq, PIRP Irp, PVOID Ctx)
+{
+    PDEV_CTX C = CONTAINING_RECORD(Csq, DEV_CTX, Csq);
+    PLIST_ENTRY E = (Irp == NULL) ? C->IrpList.Flink : Irp->Tail.Overlay.ListEntry.Flink;
+    UNREFERENCED_PARAMETER(Ctx);
+    if (E == &C->IrpList) {
+        return NULL;
+    }
+    return CONTAINING_RECORD(E, IRP, Tail.Overlay.ListEntry);
+}
+static VOID CsqLock(PIO_CSQ Csq, PKIRQL Irql)
+{
+    PDEV_CTX C = CONTAINING_RECORD(Csq, DEV_CTX, Csq);
+    KeAcquireSpinLock(&C->IrpLock, Irql);
+}
+static VOID CsqUnlock(PIO_CSQ Csq, KIRQL Irql)
+{
+    PDEV_CTX C = CONTAINING_RECORD(Csq, DEV_CTX, Csq);
+    KeReleaseSpinLock(&C->IrpLock, Irql);
+}
+static VOID CsqCancelled(PIO_CSQ Csq, PIRP Irp)
+{
+    UNREFERENCED_PARAMETER(Csq);
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+static VOID CompleteRead(PIRP Irp, const TOUCH_REPORT *R)
+{
+    PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Len = Sp->Parameters.DeviceIoControl.OutputBufferLength;
+    if (Irp->UserBuffer == NULL || Len < sizeof(TOUCH_REPORT)) {
+        Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+        Irp->IoStatus.Information = 0;
+    } else {
+        RtlCopyMemory(Irp->UserBuffer, R, sizeof(TOUCH_REPORT));
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = sizeof(TOUCH_REPORT);
+    }
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+static VOID Deliver(PDEV_CTX C, const TOUCH_REPORT *R)
+{
+    PIRP Irp = IoCsqRemoveNextIrp(&C->Csq, NULL);
+    KIRQL Old;
+    C->Reports++;
+    if (Irp == NULL) {
+        KeAcquireSpinLock(&C->StateLock, &Old);
+        C->Latest = *R;
+        C->HaveLatest = TRUE;
+        KeReleaseSpinLock(&C->StateLock, Old);
+        return;
+    }
+    CompleteRead(Irp, R);
+}
+
 static VOID SubmitReport(PDEV_CTX C, ULONG Num)
 {
     TOUCH_REPORT R;
-    HID_XFER_PACKET P;
     ULONG I, N = 0, J;
     UCHAR Now[MAX_TOUCH];
     UCHAR NowCount = 0;
@@ -378,198 +469,315 @@ static VOID SubmitReport(PDEV_CTX C, ULONG Num)
     C->PrevCount = NowCount;
     R.ScanTime = (USHORT)((KeQueryInterruptTime() / 1000) & 0xFFFF);
     R.Count = (UCHAR)N;
-    P.reportBuffer = (PUCHAR)&R;
-    P.reportBufferLen = sizeof(R);
-    P.reportId = 1;
-    VhfReadReportSubmit(C->Vhf, &P);
+    Deliver(C, &R);
 }
 
-VOID EvtResetItem(WDFWORKITEM Item)
+/* ---------- hardware mapping + worker thread ---------- */
+
+static PUCHAR MapPa(ULONGLONG Pa)
 {
-    PDEV_CTX C = GetCtx(WdfWorkItemGetParentObject(Item));
-    TpReset(C);
-    InterlockedExchange(&C->Busy, 0);
+    PHYSICAL_ADDRESS P;
+    P.QuadPart = (LONGLONG)Pa;
+    return (PUCHAR)MmMapIoSpaceEx(P, MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
 }
 
-VOID EvtTimer(WDFTIMER Timer)
+static VOID UnmapHw(PDEV_CTX C)
 {
-    PDEV_CTX C = GetCtx(WdfTimerGetParentObject(Timer));
-
-    if (InterlockedCompareExchange(&C->Busy, 1, 0) != 0) {
-        return;
-    }
-    if (GpioGet(C, GPIO_TP_IRQ)) {
-        InterlockedExchange(&C->Busy, 0);
-        return;
-    }
-    if (!ReadFrame(C)) {
-        C->FailCount++;
-        if (C->FailCount % 25 == 0) {
-            C->ReadCmd = (C->ReadCmd == TCS_CMD_POLL) ? TCS_CMD_COORD : TCS_CMD_POLL;
-        }
-        ClearReadyFlag(C);
-        if (C->FailCount == 100 && !C->ResetDone) {
-            C->ResetDone = TRUE;
-            WdfWorkItemEnqueue(C->ResetItem);
-            return;
-        }
-        InterlockedExchange(&C->Busy, 0);
-        return;
-    }
-    C->FailCount = 0;
-    ClearReadyFlag(C);
-    {
-        ULONG Num = C->Rx[1];
-        if (Num > MAX_TOUCH) { Num = MAX_TOUCH; }
-        SubmitReport(C, Num);
-    }
-    InterlockedExchange(&C->Busy, 0);
+    if (C->Spi)  { MmUnmapIoSpace(C->Spi,  MAP_SIZE); C->Spi  = NULL; }
+    if (C->Apb)  { MmUnmapIoSpace(C->Apb,  MAP_SIZE); C->Apb  = NULL; }
+    if (C->Clk)  { MmUnmapIoSpace(C->Clk,  MAP_SIZE); C->Clk  = NULL; }
+    if (C->Gpio) { MmUnmapIoSpace(C->Gpio, MAP_SIZE); C->Gpio = NULL; }
 }
 
-VOID EvtVhfGetFeature(PVOID Ctx, VHFOPERATIONHANDLE Op, PVOID OpCtx, PHID_XFER_PACKET Pkt)
+static NTSTATUS MapHw(PDEV_CTX C)
 {
-    UNREFERENCED_PARAMETER(Ctx);
-    UNREFERENCED_PARAMETER(OpCtx);
-    if (Pkt->reportId == 2 && Pkt->reportBufferLen >= 2) {
-        Pkt->reportBuffer[0] = 2;
-        Pkt->reportBuffer[1] = MAX_TOUCH;
-        VhfAsyncOperationComplete(Op, STATUS_SUCCESS);
-    } else {
-        VhfAsyncOperationComplete(Op, STATUS_NOT_SUPPORTED);
-    }
-}
-
-NTSTATUS EvtPrepareHardware(WDFDEVICE Dev, WDFCMRESLIST Raw, WDFCMRESLIST Tr)
-{
-    PDEV_CTX C = GetCtx(Dev);
-    ULONG I, N = WdfCmResourceListGetCount(Tr), Idx = 0;
-    UNREFERENCED_PARAMETER(Raw);
-
-    for (I = 0; I < N; I++) {
-        PCM_PARTIAL_RESOURCE_DESCRIPTOR D = WdfCmResourceListGetDescriptor(Tr, I);
-        PUCHAR Va;
-        if (D->Type != CmResourceTypeMemory) {
-            continue;
-        }
-        Va = (PUCHAR)MmMapIoSpaceEx(D->u.Memory.Start, D->u.Memory.Length, PAGE_READWRITE | PAGE_NOCACHE);
-        if (Va == NULL) {
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        switch (Idx++) {
-        case 0: C->Spi = Va; break;
-        case 1: C->Apb = Va; break;
-        case 2: C->Clk = Va; break;
-        case 3: C->Gpio = Va + (0x641B0000 - D->u.Memory.Start.LowPart); break;
-        default: break;
-        }
-    }
-    if (C->Spi == NULL || C->Apb == NULL || C->Clk == NULL || C->Gpio == NULL) {
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    C->Spi  = MapPa(PA_SPI3);
+    C->Apb  = MapPa(PA_APB);
+    C->Clk  = MapPa(PA_CLK);
+    C->Gpio = MapPa(PA_GPIO);
+    if (!C->Spi || !C->Apb || !C->Clk || !C->Gpio) {
+        UnmapHw(C);
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     return STATUS_SUCCESS;
 }
 
-NTSTATUS EvtReleaseHardware(WDFDEVICE Dev, WDFCMRESLIST Tr)
+static VOID WorkerThread(PVOID Ctx)
 {
-    PDEV_CTX C = GetCtx(Dev);
-    UNREFERENCED_PARAMETER(Tr);
-    if (C->Spi != NULL) { MmUnmapIoSpace(C->Spi, 0x1000); C->Spi = NULL; }
-    if (C->Apb != NULL) { MmUnmapIoSpace(C->Apb, 0x1000); C->Apb = NULL; }
-    if (C->Clk != NULL) { MmUnmapIoSpace(C->Clk, 0x1000); C->Clk = NULL; }
-    if (C->Gpio != NULL) { MmUnmapIoSpace((PVOID)((ULONG_PTR)C->Gpio & ~0xFFFULL), 0x1000); C->Gpio = NULL; }
-    return STATUS_SUCCESS;
-}
+    PDEV_CTX C = (PDEV_CTX)Ctx;
+    LARGE_INTEGER T;
+    ULONG Tick = 0;
 
-NTSTATUS EvtD0Entry(WDFDEVICE Dev, WDF_POWER_DEVICE_STATE Prev)
-{
-    PDEV_CTX C = GetCtx(Dev);
-    NTSTATUS S;
-    UNREFERENCED_PARAMETER(Prev);
-
+    T.QuadPart = -(LONGLONG)10 * 10000;   /* 10 ms */
+    LogVal(L"Stage", 4);
     SpiHwInit(C);
     C->ReadCmd = TCS_CMD_POLL;
     TpReset(C);
-    S = VhfStart(C->Vhf);
-    if (!NT_SUCCESS(S)) {
+    C->Resets++;
+    LogVal(L"Stage", 5);
+
+    while (KeWaitForSingleObject(&C->Stop, Executive, KernelMode, FALSE, &T) == STATUS_TIMEOUT) {
+        if ((++Tick % 100) == 0) {
+            LogVal(L"Frames", (ULONG)C->Frames);
+            LogVal(L"Fails", (ULONG)C->Fails);
+            LogVal(L"Reports", (ULONG)C->Reports);
+            LogVal(L"Resets", (ULONG)C->Resets);
+            LogVal(L"IrqLevel", GpioGet(C, GPIO_TP_IRQ) ? 1 : 0);
+            LogVal(L"ReadCmd", C->ReadCmd);
+            LogVal(L"LastRx", C->LastRx);
+            LogVal(L"PendingIrps", IsListEmpty(&C->IrpList) ? 0 : 1);
+        }
+        if (GpioGet(C, GPIO_TP_IRQ)) {
+            continue;
+        }
+        if (!ReadFrame(C)) {
+            C->Fails++;
+            C->FailCount++;
+            C->LastRx = *(PULONG)C->Rx;
+            if (C->FailCount % 25 == 0) {
+                C->ReadCmd = (C->ReadCmd == TCS_CMD_POLL) ? TCS_CMD_COORD : TCS_CMD_POLL;
+            }
+            ClearReadyFlag(C);
+            if (C->FailCount == 100 && !C->ResetDone) {
+                C->ResetDone = TRUE;
+                TpReset(C);
+                C->Resets++;
+            }
+            continue;
+        }
+        C->Frames++;
+        C->FailCount = 0;
+        C->LastRx = *(PULONG)C->Rx;
+        ClearReadyFlag(C);
+        {
+            ULONG Num = C->Rx[1];
+            if (Num > MAX_TOUCH) { Num = MAX_TOUCH; }
+            SubmitReport(C, Num);
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static VOID StopWorker(PDEV_CTX C)
+{
+    PIRP Irp;
+    if (C->Thread != NULL) {
+        KeSetEvent(&C->Stop, IO_NO_INCREMENT, FALSE);
+        KeWaitForSingleObject(C->Thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(C->Thread);
+        C->Thread = NULL;
+    }
+    while ((Irp = IoCsqRemoveNextIrp(&C->Csq, NULL)) != NULL) {
+        Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+    C->Started = FALSE;
+}
+
+/* ---------- PnP / power / IOCTL dispatch ---------- */
+
+static NTSTATUS SyncCompletion(PDEVICE_OBJECT Dev, PIRP Irp, PVOID Ctx)
+{
+    UNREFERENCED_PARAMETER(Dev);
+    UNREFERENCED_PARAMETER(Irp);
+    KeSetEvent((PKEVENT)Ctx, IO_NO_INCREMENT, FALSE);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static NTSTATUS TouchPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PHID_DEVICE_EXTENSION HidExt = (PHID_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    PDEV_CTX C = (PDEV_CTX)HidExt->MiniDeviceExtension;
+    PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS S;
+
+    switch (Sp->MinorFunction) {
+    case IRP_MN_START_DEVICE: {
+        KEVENT Evt;
+        HANDLE Th = NULL;
+        KeInitializeEvent(&Evt, NotificationEvent, FALSE);
+        IoCopyCurrentIrpStackLocationToNext(Irp);
+        IoSetCompletionRoutine(Irp, SyncCompletion, &Evt, TRUE, TRUE, TRUE);
+        S = IoCallDriver(C->Next, Irp);
+        if (S == STATUS_PENDING) {
+            KeWaitForSingleObject(&Evt, Executive, KernelMode, FALSE, NULL);
+            S = Irp->IoStatus.Status;
+        }
+        LogVal(L"Stage", 2);
+        LogVal(L"StartLowerStatus", (ULONG)S);
+        if (NT_SUCCESS(S)) {
+            S = MapHw(C);
+            LogVal(L"MapStatus", (ULONG)S);
+            if (NT_SUCCESS(S)) {
+                LogVal(L"Stage", 3);
+                KeResetEvent(&C->Stop);
+                S = PsCreateSystemThread(&Th, THREAD_ALL_ACCESS, NULL, NULL, NULL, WorkerThread, C);
+                LogVal(L"ThreadStatus", (ULONG)S);
+                if (NT_SUCCESS(S)) {
+                    ObReferenceObjectByHandle(Th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode,
+                                              (PVOID *)&C->Thread, NULL);
+                    ZwClose(Th);
+                    C->Started = TRUE;
+                } else {
+                    UnmapHw(C);
+                }
+            }
+        }
+        Irp->IoStatus.Status = S;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return S;
     }
-    WdfTimerStart(C->Timer, WDF_REL_TIMEOUT_IN_MS(10));
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS EvtD0Exit(WDFDEVICE Dev, WDF_POWER_DEVICE_STATE Target)
-{
-    PDEV_CTX C = GetCtx(Dev);
-    UNREFERENCED_PARAMETER(Target);
-    WdfTimerStop(C->Timer, TRUE);
-    return STATUS_SUCCESS;
-}
-
-VOID EvtCleanup(WDFOBJECT Obj)
-{
-    PDEV_CTX C = GetCtx(Obj);
-    if (C->Vhf != NULL) {
-        VhfDelete(C->Vhf, TRUE);
-        C->Vhf = NULL;
+    case IRP_MN_STOP_DEVICE:
+    case IRP_MN_SURPRISE_REMOVAL:
+    case IRP_MN_REMOVE_DEVICE:
+        StopWorker(C);
+        UnmapHw(C);
+        break;
+    default:
+        break;
     }
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(C->Next, Irp);
 }
 
-NTSTATUS EvtDeviceAdd(WDFDRIVER Drv, PWDFDEVICE_INIT Init)
+static NTSTATUS TouchPower(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
-    WDF_PNPPOWER_EVENT_CALLBACKS Pnp;
-    WDF_OBJECT_ATTRIBUTES Attr, TAttr, WAttr;
-    WDF_TIMER_CONFIG TCfg;
-    WDF_WORKITEM_CONFIG WCfg;
-    VHF_CONFIG Vhf;
-    WDFDEVICE Dev;
-    PDEV_CTX C;
-    NTSTATUS S;
+    PHID_DEVICE_EXTENSION HidExt = (PHID_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    PoStartNextPowerIrp(Irp);
+    IoSkipCurrentIrpStackLocation(Irp);
+    return PoCallDriver(HidExt->NextDeviceObject, Irp);
+}
+
+static NTSTATUS TouchSysCtl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PHID_DEVICE_EXTENSION HidExt = (PHID_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(HidExt->NextDeviceObject, Irp);
+}
+
+static NTSTATUS TouchIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PHID_DEVICE_EXTENSION HidExt = (PHID_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    PDEV_CTX C = (PDEV_CTX)HidExt->MiniDeviceExtension;
+    PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG OutLen = Sp->Parameters.DeviceIoControl.OutputBufferLength;
+    NTSTATUS S = STATUS_NOT_SUPPORTED;
+    ULONG_PTR Info = 0;
+
+    switch (Sp->Parameters.DeviceIoControl.IoControlCode) {
+    case IOCTL_HID_GET_DEVICE_DESCRIPTOR:
+        if (OutLen < sizeof(g_HidDesc) || Irp->UserBuffer == NULL) {
+            S = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            RtlCopyMemory(Irp->UserBuffer, &g_HidDesc, sizeof(g_HidDesc));
+            Info = sizeof(g_HidDesc);
+            S = STATUS_SUCCESS;
+        }
+        break;
+    case IOCTL_HID_GET_REPORT_DESCRIPTOR:
+        if (OutLen < sizeof(g_HidDescriptor) || Irp->UserBuffer == NULL) {
+            S = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            RtlCopyMemory(Irp->UserBuffer, g_HidDescriptor, sizeof(g_HidDescriptor));
+            Info = sizeof(g_HidDescriptor);
+            S = STATUS_SUCCESS;
+        }
+        break;
+    case IOCTL_HID_GET_DEVICE_ATTRIBUTES:
+        if (OutLen < sizeof(HID_DEVICE_ATTRIBUTES) || Irp->UserBuffer == NULL) {
+            S = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            PHID_DEVICE_ATTRIBUTES A = (PHID_DEVICE_ATTRIBUTES)Irp->UserBuffer;
+            RtlZeroMemory(A, sizeof(*A));
+            A->Size = sizeof(*A);
+            A->VendorID = 0x4348;
+            A->ProductID = 0x9916;
+            A->VersionNumber = 0x0100;
+            Info = sizeof(*A);
+            S = STATUS_SUCCESS;
+        }
+        break;
+    case IOCTL_HID_GET_FEATURE: {
+        PHID_XFER_PACKET P = (PHID_XFER_PACKET)Irp->UserBuffer;
+        if (P != NULL && P->reportId == 2 && P->reportBuffer != NULL && P->reportBufferLen >= 2) {
+            P->reportBuffer[0] = 2;
+            P->reportBuffer[1] = MAX_TOUCH;
+            Info = 2;
+            S = STATUS_SUCCESS;
+        } else {
+            S = STATUS_INVALID_DEVICE_REQUEST;
+        }
+        break;
+    }
+    case IOCTL_HID_READ_REPORT: {
+        KIRQL Old;
+        TOUCH_REPORT R;
+        BOOLEAN Have = FALSE;
+        KeAcquireSpinLock(&C->StateLock, &Old);
+        if (C->HaveLatest) {
+            R = C->Latest;
+            C->HaveLatest = FALSE;
+            Have = TRUE;
+        }
+        KeReleaseSpinLock(&C->StateLock, Old);
+        if (Have) {
+            CompleteRead(Irp, &R);
+            return STATUS_SUCCESS;
+        }
+        IoMarkIrpPending(Irp);
+        IoCsqInsertIrp(&C->Csq, Irp, NULL);
+        return STATUS_PENDING;
+    }
+    case IOCTL_HID_ACTIVATE_DEVICE:
+    case IOCTL_HID_DEACTIVATE_DEVICE:
+        S = STATUS_SUCCESS;
+        break;
+    default:
+        S = STATUS_NOT_SUPPORTED;
+        break;
+    }
+    Irp->IoStatus.Status = S;
+    Irp->IoStatus.Information = Info;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return S;
+}
+
+static NTSTATUS TouchAddDevice(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Fdo)
+{
+    PHID_DEVICE_EXTENSION HidExt = (PHID_DEVICE_EXTENSION)Fdo->DeviceExtension;
+    PDEV_CTX C = (PDEV_CTX)HidExt->MiniDeviceExtension;
     UNREFERENCED_PARAMETER(Drv);
 
-    WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&Pnp);
-    Pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
-    Pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
-    Pnp.EvtDeviceD0Entry = EvtD0Entry;
-    Pnp.EvtDeviceD0Exit = EvtD0Exit;
-    WdfDeviceInitSetPnpPowerEventCallbacks(Init, &Pnp);
-
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attr, DEV_CTX);
-    Attr.EvtCleanupCallback = EvtCleanup;
-    S = WdfDeviceCreate(&Init, &Attr, &Dev);
-    if (!NT_SUCCESS(S)) {
-        return S;
-    }
-    C = GetCtx(Dev);
-
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&TCfg, EvtTimer, 10);
-    WDF_OBJECT_ATTRIBUTES_INIT(&TAttr);
-    TAttr.ParentObject = Dev;
-    S = WdfTimerCreate(&TCfg, &TAttr, &C->Timer);
-    if (!NT_SUCCESS(S)) {
-        return S;
-    }
-
-    WDF_WORKITEM_CONFIG_INIT(&WCfg, EvtResetItem);
-    WDF_OBJECT_ATTRIBUTES_INIT(&WAttr);
-    WAttr.ParentObject = Dev;
-    S = WdfWorkItemCreate(&WCfg, &WAttr, &C->ResetItem);
-    if (!NT_SUCCESS(S)) {
-        return S;
-    }
-
-    VHF_CONFIG_INIT(&Vhf, WdfDeviceWdmGetDeviceObject(Dev), sizeof(g_HidDescriptor), (PUCHAR)g_HidDescriptor);
-    Vhf.VendorID = 0x4348;
-    Vhf.ProductID = 0x9916;
-    Vhf.VersionNumber = 1;
-    Vhf.VhfClientContext = C;
-    Vhf.EvtVhfAsyncOperationGetFeature = EvtVhfGetFeature;
-    S = VhfCreate(&Vhf, &C->Vhf);
-    return S;
+    RtlZeroMemory(C, sizeof(*C));
+    C->Fdo = Fdo;
+    C->Next = HidExt->NextDeviceObject;
+    InitializeListHead(&C->IrpList);
+    KeInitializeSpinLock(&C->IrpLock);
+    KeInitializeSpinLock(&C->StateLock);
+    KeInitializeEvent(&C->Stop, NotificationEvent, FALSE);
+    IoCsqInitialize(&C->Csq, CsqInsert, CsqRemove, CsqPeek, CsqLock, CsqUnlock, CsqCancelled);
+    RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, LOG_KEY);
+    LogVal(L"Stage", 1);
+    Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING Reg)
 {
-    WDF_DRIVER_CONFIG Cfg;
-    WDF_DRIVER_CONFIG_INIT(&Cfg, EvtDeviceAdd);
-    return WdfDriverCreate(DrvObj, Reg, WDF_NO_OBJECT_ATTRIBUTES, &Cfg, WDF_NO_HANDLE);
+    HID_MINIDRIVER_REGISTRATION R;
+
+    DrvObj->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = TouchIoctl;
+    DrvObj->MajorFunction[IRP_MJ_PNP] = TouchPnp;
+    DrvObj->MajorFunction[IRP_MJ_POWER] = TouchPower;
+    DrvObj->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = TouchSysCtl;
+    DrvObj->DriverExtension->AddDevice = TouchAddDevice;
+
+    RtlZeroMemory(&R, sizeof(R));
+    R.Revision = HID_REVISION;
+    R.DriverObject = DrvObj;
+    R.RegistryPath = Reg;
+    R.DeviceExtensionSize = sizeof(DEV_CTX);
+    R.DevicesArePolled = FALSE;
+    return HidRegisterMinidriver(&R);
 }
