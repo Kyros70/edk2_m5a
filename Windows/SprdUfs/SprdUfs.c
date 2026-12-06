@@ -1,7 +1,5 @@
 #include "SprdUfs.h"
 
-#define SPRD_UFS_POOL_TAG 'SfUd'
-
 static UINT32 ReadReg(PDEVICE_CONTEXT Ctx, UINT32 Offset)
 {
     return READ_REGISTER_ULONG((PULONG)(Ctx->MmioBase + Offset));
@@ -14,20 +12,23 @@ static VOID WriteReg(PDEVICE_CONTEXT Ctx, UINT32 Offset, UINT32 Value)
 
 static VOID WriteBackInvalidateRange(PVOID Base, SIZE_T Length)
 {
-    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
-    __wbinvd();
+    UNREFERENCED_PARAMETER(Base);
+    UNREFERENCED_PARAMETER(Length);
+    KeMemoryBarrier();
 }
 
 static VOID InvalidateRange(PVOID Base, SIZE_T Length)
 {
-    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
+    UNREFERENCED_PARAMETER(Base);
+    UNREFERENCED_PARAMETER(Length);
+    KeMemoryBarrier();
 }
 
 NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
 {
     UINT32 Cap, Hcs, Ver;
     UINTN Spin;
-    PHYSICAL_ADDRESS HighAddr;
+    PHYSICAL_ADDRESS LowAddr, HighAddr, Boundary;
 
     Cap = ReadReg(Ctx, HC_CAP);
     Ver = ReadReg(Ctx, HC_VER);
@@ -40,8 +41,10 @@ NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
     }
 
     // Allocate TRD (1 page, 128-byte aligned for TRD + UCD)
+    LowAddr.QuadPart = 0;
     HighAddr.QuadPart = 0xFFFFFFFF;
-    Ctx->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, (PHYSICAL_ADDRESS){0}, HighAddr, (PHYSICAL_ADDRESS){4096}, MmCached);
+    Boundary.QuadPart = 0;
+    Ctx->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, LowAddr, HighAddr, Boundary, MmNonCached);
     if (Ctx->TrlBase == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -51,7 +54,7 @@ NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
     Ctx->UcdPa.QuadPart = Ctx->TrlPa.QuadPart + 1024;
 
     // Allocate bounce buffer (256KB, below 4GB)
-    Ctx->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, (PHYSICAL_ADDRESS){0}, HighAddr, (PHYSICAL_ADDRESS){4096}, MmCached);
+    Ctx->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, LowAddr, HighAddr, Boundary, MmNonCached);
     if (Ctx->BounceBase == NULL) {
         MmFreeContiguousMemory(Ctx->TrlBase);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -145,9 +148,9 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     T[7] = (Cmd->DataLen ? 1U : 0U) | ((UCD_OFFSET_PRDT / 4) << 16);
 
     // Cache maintenance
-    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
+    KeMemoryBarrier();
     if (Cmd->DataLen != 0) {
-        KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
+        KeMemoryBarrier();
     }
 
     // Ring doorbell
@@ -169,7 +172,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     WriteReg(Ctx, HC_IS, ReadReg(Ctx, HC_IS)); // Clear interrupts
 
     // Invalidate cache for result
-    KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
+    KeMemoryBarrier();
 
     Ocs = T[2] & 0xFF;
     if (Ocs != 0) {
@@ -190,7 +193,7 @@ NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
     }
 
     if (Cmd->DataLen != 0 && Dir == 2) {
-        KeFlushIoBuffers((PMDL)NULL, FALSE, TRUE);
+        KeMemoryBarrier();
         RtlCopyMemory(Cmd->Data, Bounce, Cmd->DataLen);
     }
 
@@ -329,7 +332,7 @@ NTSTATUS SprdUfsLoadGpt(PDEVICE_CONTEXT Ctx, UCHAR Lun)
     }
 
     Status = SprdUfsScsiReadWrite(Ctx, Lun, 1, 1, Header, FALSE);
-    if (!NT_SUCCESS(Status) || memcmp(Header, "EFI PART", 8) != 0) {
+    if (!NT_SUCCESS(Status) || RtlCompareMemory(Header, "EFI PART", 8) != 8) {
         ExFreePoolWithTag(Header, SPRD_UFS_POOL_TAG);
         return STATUS_UNSUCCESSFUL;
     }
@@ -343,7 +346,7 @@ NTSTATUS SprdUfsLoadGpt(PDEVICE_CONTEXT Ctx, UCHAR Lun)
         return STATUS_UNSUCCESSFUL;
     }
 
-    Bytes = ALIGN_UP(NumEntries * EntrySize, L->BlockSize);
+    Bytes = ((NumEntries * EntrySize + L->BlockSize - 1) / L->BlockSize) * L->BlockSize;
     Entries = ExAllocatePoolWithTag(NonPagedPoolNx, Bytes, SPRD_UFS_POOL_TAG);
     if (Entries == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;

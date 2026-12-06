@@ -3,6 +3,12 @@
 #include <ntddk.h>
 #include <wdf.h>
 #include <initguid.h>
+#include <ntdddisk.h>
+#include <ntddstor.h>
+
+typedef SIZE_T UINTN;
+
+#define SPRD_UFS_POOL_TAG 'SfUd'
 
 #define UFS_BASE                0x20200000
 #define UFS_REG_SIZE            0x1000
@@ -99,6 +105,7 @@ typedef struct _UFS_COMMAND {
 } UFS_COMMAND, *PUFS_COMMAND;
 
 NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Context);
+VOID SprdUfsCleanupController(PDEVICE_CONTEXT Context);
 NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Context, PUFS_COMMAND Cmd);
 NTSTATUS SprdUfsScsiTestUnitReady(PDEVICE_CONTEXT Context, UCHAR Lun);
 NTSTATUS SprdUfsScsiReadCapacity16(PDEVICE_CONTEXT Context, UCHAR Lun, UINT64 *LastLba, UINT32 *BlockSize);
