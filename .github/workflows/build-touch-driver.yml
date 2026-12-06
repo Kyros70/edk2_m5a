@@ -1,0 +1,42 @@
+name: Build Windows touch driver (ARM64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+      - name: Install WDK and ARM64 build tools
+        shell: pwsh
+        run: |
+          choco install windowsdriverkit11 -y --no-progress
+          $vs = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+          $path = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Start-Process -Wait -FilePath $vs -ArgumentList "modify --installPath `"$path`" --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --add Microsoft.VisualStudio.Component.VC.Tools.ARM64EC --quiet --norestart --noUpdateInstaller"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build
+        shell: pwsh
+        run: |
+          msbuild Windows\ChiponeTouch\ChiponeTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64 /m
+          Get-ChildItem -Recurse Windows\ChiponeTouch -Include *.sys,*.inf,*.cat,*.pdb | Select-Object FullName,Length
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem -Recurse Windows\ChiponeTouch -Include ChiponeTouch.sys,ChiponeTouch.inf | ForEach-Object { Copy-Item $_.FullName out\ -Force }
+          Get-ChildItem out
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: touch-driver-${{ github.run_number }}
+          name: Chipone touch driver #${{ github.run_number }}
+          prerelease: true
+          files: |
+            out/ChiponeTouch.sys
+            out/ChiponeTouch.inf

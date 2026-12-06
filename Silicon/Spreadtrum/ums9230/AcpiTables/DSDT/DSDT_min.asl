@@ -1,7 +1,8 @@
 /*
  * Minimal DSDT for UMS9230 (Unisoc T606, FreeYond M5A).
  * Enough for a Windows ARM64 WinPE (ramdisk) bring-up: the CPUs as
- * ACPI0007 processor devices. Add real devices once the platform boots.
+ * ACPI0007 processor devices, and TCH0 (Chipone ICNL9916 touch: SPI3,
+ * AP APB enable, AP clock select and AP GPIO register windows). Add real devices once the platform boots.
  * The previous DSDT was copied from UMS512 and had wrong MMIO addresses.
  */
 DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
@@ -55,6 +56,19 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
             Name (_HID, "ACPI0007")
             Name (_UID, 7)
             Method (_STA, 0, NotSerialized) { Return (0x0F) }
+        }
+        Device (TCH0)
+        {
+            Name (_HID, "SPRD9916")
+            Name (_UID, 0)
+            Method (_STA, 0, NotSerialized) { Return (0x0F) }
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0x20150000, 0x1000)
+                Memory32Fixed (ReadWrite, 0x20000000, 0x1000)
+                Memory32Fixed (ReadWrite, 0x20010000, 0x1000)
+                Memory32Fixed (ReadWrite, 0x641B0000, 0x1000)
+            })
         }
     }
 }
