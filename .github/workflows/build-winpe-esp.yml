@@ -15,6 +15,9 @@ on:
       esp_mb:
         description: ESP image size in MiB (must fit the winesp partition)
         default: "1000"
+      numproc:
+        description: BCD numproc for the WinPE loader (0 = leave unset)
+        default: "1"
       wim_index:
         description: boot.wim index to keep (1 = WinPE, 2 = Setup)
         default: "1"
@@ -28,7 +31,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full
+          sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full python3-hivex
 
       - name: Pick UUP build
         id: pick
@@ -69,6 +72,68 @@ jobs:
           wimlib-imagex export iso/sources/boot.wim "$IDX" boot_small.wim --compress=LZX --boot
           wimlib-imagex info boot_small.wim 1 --boot
           ls -la iso/sources/boot.wim boot_small.wim
+
+      - name: Patch BCD and WinPE registry
+        run: |
+          cat > patch_winpe.py <<'PYEOF'
+          import struct
+          import sys
+          import hivex
+
+          def mask(v):
+              return v & 0xFFFFFFFF
+
+          def patch_bcd(path, n):
+              h = hivex.Hivex(path, write=True)
+              objs = h.node_get_child(h.root(), "Objects")
+              done = 0
+              for obj in h.node_children(objs):
+                  desc = h.node_get_child(obj, "Description")
+                  if not desc:
+                      continue
+                  t = mask(h.value_dword(h.node_get_value(desc, "Type")))
+                  if (t & 0xF0F00000) != 0x10200000:
+                      continue
+                  elems = h.node_get_child(obj, "Elements")
+                  if not elems:
+                      elems = h.node_add_child(obj, "Elements")
+                  el = h.node_get_child(elems, "25000060")
+                  if not el:
+                      el = h.node_add_child(elems, "25000060")
+                  h.node_set_value(el, {"key": "Element", "t": 3, "value": struct.pack("<Q", n)})
+                  done += 1
+              h.commit(None)
+              print(path, "loader entries patched:", done)
+              if done == 0:
+                  sys.exit(1)
+
+          def patch_system(path):
+              h = hivex.Hivex(path, write=True)
+              node = h.root()
+              for part in ("ControlSet001", "Control", "CrashControl"):
+                  child = h.node_get_child(node, part)
+                  if not child:
+                      child = h.node_add_child(node, part)
+                  node = child
+              h.node_set_value(node, {"key": "DisplayParameters", "t": 4, "value": struct.pack("<I", 1)})
+              h.node_set_value(node, {"key": "AutoReboot", "t": 4, "value": struct.pack("<I", 0)})
+              h.commit(None)
+              print(path, "CrashControl patched")
+
+          if sys.argv[1] == "bcd":
+              for f in sys.argv[3:]:
+                  patch_bcd(f, int(sys.argv[2]))
+          else:
+              patch_system(sys.argv[2])
+          PYEOF
+          if [ "${{ inputs.numproc }}" != "0" ]; then
+            python3 patch_winpe.py bcd "${{ inputs.numproc }}" $(find iso -iname bcd -type f)
+          fi
+          wimlib-imagex extract boot_small.wim 1 /Windows/System32/config/SYSTEM --dest-dir=hive
+          python3 patch_winpe.py system hive/SYSTEM
+          wimlib-imagex update boot_small.wim 1 --command "add hive/SYSTEM /Windows/System32/config/SYSTEM"
+          wimlib-imagex info boot_small.wim 1 --boot
+          wimlib-imagex info boot_small.wim
 
       - name: Build ESP image
         run: |
