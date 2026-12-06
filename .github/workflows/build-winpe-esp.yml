@@ -102,6 +102,11 @@ jobs:
                   if not el:
                       el = h.node_add_child(elems, "25000060")
                   h.node_set_value(el, {"key": "Element", "t": 3, "value": struct.pack("<Q", n)})
+                  for eid in ("16000049", "16000048"):
+                      fl = h.node_get_child(elems, eid)
+                      if not fl:
+                          fl = h.node_add_child(elems, eid)
+                      h.node_set_value(fl, {"key": "Element", "t": 3, "value": b"\x01"})
                   done += 1
               h.commit(None)
               print(path, "loader entries patched:", done)
@@ -154,6 +159,46 @@ jobs:
           wimlib-imagex update boot_small.wim 1 --command "add hive/SYSTEM /Windows/System32/config/SYSTEM"
           wimlib-imagex info boot_small.wim 1 --boot
           wimlib-imagex info boot_small.wim
+
+      - name: Add touch driver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^touch-driver-' | sort -t- -k3 -n | tail -1 || true)
+          echo "touch driver release: ${TAG:-none}"
+          if [ -n "$TAG" ]; then
+            mkdir -p drv
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*'
+            ls -la drv
+            wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
+            python3 - <<'PYEOF'
+          import os
+          p = "shl/winpeshl.ini"
+          line = "%SYSTEMROOT%\\System32\\drvload.exe, X:\\drivers\\ChiponeTouch\\ChiponeTouch.inf"
+          if os.path.exists(p):
+              raw = open(p, "rb").read()
+              enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+              txt = raw.decode(enc).replace("\r\n", "\n")
+              out = []
+              done = False
+              for l in txt.split("\n"):
+                  out.append(l)
+                  if l.strip().lower() == "[launchapps]" and not done:
+                      out.append(line)
+                      done = True
+              if not done:
+                  out = ["[LaunchApps]", line] + out
+              txt = "\n".join(out)
+          else:
+              os.makedirs("shl", exist_ok=True)
+              enc = "utf-8"
+              txt = "[LaunchApps]\n" + line + "\n%SYSTEMDRIVE%\\sources\\setup.exe\n"
+          open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
+          print(open(p, "rb").read().decode(enc, "ignore"))
+          PYEOF
+            wimlib-imagex update boot_small.wim 1 --command "add drv /drivers/ChiponeTouch" --command "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+            wimlib-imagex info boot_small.wim 1 --boot
+          fi
 
       - name: Build ESP image
         run: |
