@@ -17,3 +17,6 @@ long ShimInterlockedExchange(long volatile *Target, long Value)
 {
     return __atomic_exchange_n(Target, Value, __ATOMIC_SEQ_CST);
 }
+
+void __security_push_cookie(void) {}
+void __security_pop_cookie(void) {}
