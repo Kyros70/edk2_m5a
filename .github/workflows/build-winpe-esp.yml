@@ -20,7 +20,7 @@ on:
         default: "1"
       wim_index:
         description: boot.wim index to keep (1 = WinPE, 2 = Setup)
-        default: "1"
+        default: "2"
 
 jobs:
   build:
@@ -76,6 +76,7 @@ jobs:
       - name: Patch BCD and WinPE registry
         run: |
           cat > patch_winpe.py <<'PYEOF'
+          import re
           import struct
           import sys
           import hivex
@@ -117,8 +118,27 @@ jobs:
                   node = child
               h.node_set_value(node, {"key": "DisplayParameters", "t": 4, "value": struct.pack("<I", 1)})
               h.node_set_value(node, {"key": "AutoReboot", "t": 4, "value": struct.pack("<I", 0)})
+              pat = re.compile(r"\$windows\.~bt\\windows".encode("utf-16le"), re.I)
+              rep = "Windows".encode("utf-16le")
+              stack = [(h.root(), "")]
+              fixed = 0
+              while stack:
+                  nd, pth = stack.pop()
+                  for v in h.node_values(nd):
+                      raw = h.value_value(v)
+                      data = [x for x in raw if isinstance(x, bytes)]
+                      if not data or not pat.search(data[0]):
+                          continue
+                      vt = [x for x in h.value_type(v) if x in (1, 2, 7)]
+                      t = vt[0] if vt else 1
+                      key = h.value_key(v)
+                      print("fix", pth, key)
+                      h.node_set_value(nd, {"key": key, "t": t, "value": pat.sub(rep, data[0])})
+                      fixed += 1
+                  for c in h.node_children(nd):
+                      stack.append((c, pth + "\\" + h.node_name(c)))
               h.commit(None)
-              print(path, "CrashControl patched")
+              print(path, "CrashControl patched, target path values fixed:", fixed)
 
           if sys.argv[1] == "bcd":
               for f in sys.argv[3:]:
