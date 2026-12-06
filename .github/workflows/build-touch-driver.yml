@@ -1,4 +1,4 @@
-name: Build Windows drivers (ARM64)
+name: Build Windows touch driver (ARM64)
 
 on:
   workflow_dispatch:
@@ -12,32 +12,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: Windows
-      - name: Install build tools
+
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64-tools binutils-mingw-w64-x86-64
-      - name: Build
+          sudo apt-get install -y clang lld llvm unzip curl mingw-w64-common
+
+      - name: Build ChiponeTouch.sys
         run: |
-          # Use cross-compilation via mingw for Windows drivers on Linux
-          # Note: Simplified build command for PoC; assume project file config supports mingw
-          make -C Windows/ChiponeTouch PLATFORM=ARM64
-          make -C Windows/SprdUfs PLATFORM=ARM64
+          bash Windows/build-driver.sh Windows/ChiponeTouch ChiponeTouch
 
       - name: Collect
-        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Get-ChildItem -Recurse Windows -Include ChiponeTouch.sys,ChiponeTouch.inf,SprdUfs.sys,SprdUfs.inf | ForEach-Object { Copy-Item $_.FullName out\ -Force }
-          Get-ChildItem out
+          mkdir -p out
+          cp Windows/ChiponeTouch/build/ChiponeTouch.sys out/
+          cp Windows/ChiponeTouch/ChiponeTouch.inf out/
+          ls -l out
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: windows-drivers-${{ github.run_number }}
-          name: Windows Drivers #${{ github.run_number }}
+          tag_name: touch-driver-${{ github.run_number }}
+          name: Chipone touch driver #${{ github.run_number }}
           prerelease: true
+          fail_on_unmatched_files: true
           files: |
             out/ChiponeTouch.sys
             out/ChiponeTouch.inf
-            out/SprdUfs.sys
-            out/SprdUfs.inf
-
