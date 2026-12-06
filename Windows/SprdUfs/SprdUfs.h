@@ -2,7 +2,6 @@
 
 #include <ntddk.h>
 #include <wdf.h>
-#include <initguid.h>
 #include <ntdddisk.h>
 #include <ntddstor.h>
 
