@@ -1,2 +1,71 @@
-all:
-	x86_64-w64-mingw32-gcc -shared -o SprdUfs.sys SprdUfs.c Device.c -nostdlib -nodefaultlibs -Wl,-subsystem,native -Wl,-entry,DriverEntry -I.
+# Cross-compile KMDF driver with clang-cl + Windows SDK/WDK from NuGet
+
+SDK_VERSION = 10.0.19041.0
+WDK_VERSION = 10.0.19041.0
+
+SDK_URL = https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK/$(SDK_VERSION)
+WDK_URL = https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK/$(WDK_VERSION)
+
+BUILD_DIR = build
+SDK_DIR = $(BUILD_DIR)/sdk
+WDK_DIR = $(BUILD_DIR)/wdk
+
+CLANG_CL = clang-cl
+LLD_LINK = lld-link
+
+TARGET = aarch64-windows-msvc
+
+INCLUDES = -I. \
+  -I"$(SDK_DIR)/Include/$(SDK_VERSION)/ucrt" \
+  -I"$(SDK_DIR)/Include/$(SDK_VERSION)/um" \
+  -I"$(SDK_DIR)/Include/$(SDK_VERSION)/shared" \
+  -I"$(SDK_DIR)/Include/$(SDK_VERSION)/winrt" \
+  -I"$(WDK_DIR)/Include/$(WDK_VERSION)/km" \
+  -I"$(WDK_DIR)/Include/$(WDK_VERSION)/km/crt" \
+  -I"$(WDK_DIR)/Include/$(WDK_VERSION)/km/wdf" \
+  -I"$(WDK_DIR)/Include/$(WDK_VERSION)/shared" \
+  -I"$(WDK_DIR)/Include/$(WDK_VERSION)/um"
+
+CFLAGS = -target $(TARGET) -m64 \
+  -D_KERNEL_MODE -DWINAPI_FAMILY=WINAPI_FAMILY_DESKTOP_APP \
+  -DNTDDI_VERSION=0x0A000006 -D_WIN32_WINNT=0x0A00 \
+  -DPOOL_TAGGING=1 -DBINARY_COMPATIBLE=1 \
+  -DNT_PROCESS -DNT_INSTANTIATE_KM_IMPORTS \
+  -Wno-microsoft -Wno-invalid-source-encoding \
+  -fno-exceptions -fno-rtti -fshort-wchar \
+  -O2 -DNDEBUG
+
+LDFLAGS = -target $(TARGET) -m64 \
+  -subsystem:native,10.0 -entry:DriverEntry \
+  -dll -nodefaultlib \
+  -libpath:"$(SDK_DIR)/Lib/$(SDK_VERSION)/ucrt/arm64" \
+  -libpath:"$(SDK_DIR)/Lib/$(SDK_VERSION)/um/arm64" \
+  -libpath:"$(WDK_DIR)/Lib/$(WDK_VERSION)/km/arm64" \
+  -libpath:"$(WDK_DIR)/Lib/$(WDK_VERSION)/km/wdf/arm64" \
+  ntoskrnl.lib wdf.lib hal.lib
+
+all: $(BUILD_DIR)/SprdUfs.sys
+
+$(BUILD_DIR)/SprdUfs.sys: SprdUfs.c Device.c | $(BUILD_DIR) setup-sdk
+	$(CLANG_CL) $(CFLAGS) $(INCLUDES) -c SprdUfs.c -o $(BUILD_DIR)/SprdUfs.obj
+	$(CLANG_CL) $(CFLAGS) $(INCLUDES) -c Device.c -o $(BUILD_DIR)/Device.obj
+	$(LLD_LINK) $(LDFLAGS) $(BUILD_DIR)/SprdUfs.obj $(BUILD_DIR)/Device.obj -out:$@
+
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
+
+setup-sdk:
+	@if [ ! -d "$(SDK_DIR)" ] || [ ! -d "$(WDK_DIR)" ]; then \
+		mkdir -p $(BUILD_DIR); \
+		echo "Downloading Windows SDK..."; \
+		wget -q -O $(BUILD_DIR)/sdk.nupkg "$(SDK_URL)" || exit 1; \
+		cd $(BUILD_DIR) && unzip -q sdk.nupkg -d sdk && rm sdk.nupkg; \
+		echo "Downloading WDK..."; \
+		wget -q -O $(BUILD_DIR)/wdk.nupkg "$(WDK_URL)" || exit 1; \
+		cd $(BUILD_DIR) && unzip -q wdk.nupkg -d wdk && rm wdk.nupkg; \
+	fi
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+.PHONY: all clean setup-sdk
