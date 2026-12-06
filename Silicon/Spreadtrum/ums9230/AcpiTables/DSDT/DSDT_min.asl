@@ -70,5 +70,15 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
                 Memory32Fixed (ReadWrite, 0x641B0000, 0x1000)
             })
         }
+        Device (UFS0)
+        {
+            Name (_HID, "SPRD8000")
+            Name (_UID, 0)
+            Method (_STA, 0, NotSerialized) { Return (0x0F) }
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0x20200000, 0x1000)
+            })
+        }
     }
 }

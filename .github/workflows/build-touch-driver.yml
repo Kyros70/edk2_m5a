@@ -1,4 +1,4 @@
-name: Build Windows touch driver (ARM64)
+name: Build Windows drivers (ARM64)
 
 on:
   workflow_dispatch:
@@ -20,37 +20,27 @@ jobs:
 
       - name: Build ChiponeTouch.sys
         run: |
-          rc=0
-          bash Windows/build-driver.sh Windows/ChiponeTouch ChiponeTouch > build.log 2>&1 || rc=$?
-          cat build.log
-          if [ "$rc" -ne 0 ]; then
-            python3 - <<'PYEOF'
-          import re
-          lines = open("build.log", errors="replace").read().splitlines()
-          bad = [l for l in lines if re.search(r"error|not found|undefined|cannot|fatal", l, re.I)]
-          chunks = [bad[:25], lines[-25:]]
-          for i, c in enumerate(chunks):
-              msg = "\n".join(c)[:3500]
-              msg = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
-              print("::error title=build log part %d::%s" % (i, msg))
-          PYEOF
-          fi
-          exit $rc
+          bash Windows/ci-build.sh Windows/ChiponeTouch ChiponeTouch
+
+      - name: Build SprdUfs.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdUfs SprdUfs
 
       - name: Collect
         run: |
           mkdir -p out
-          cp Windows/ChiponeTouch/build/ChiponeTouch.sys out/
-          cp Windows/ChiponeTouch/ChiponeTouch.inf out/
+          cp Windows/ChiponeTouch/build/ChiponeTouch.sys Windows/ChiponeTouch/ChiponeTouch.inf out/
+          if [ -f Windows/SprdUfs/build/SprdUfs.sys ]; then
+            cp Windows/SprdUfs/build/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
+          fi
           ls -l out
 
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: touch-driver-${{ github.run_number }}
-          name: Chipone touch driver #${{ github.run_number }}
+          name: Windows drivers #${{ github.run_number }}
           prerelease: true
           fail_on_unmatched_files: true
-          files: |
-            out/ChiponeTouch.sys
-            out/ChiponeTouch.inf
+          files: out/*
