@@ -16,8 +16,8 @@ on:
         description: ESP image size in MiB (must fit the winesp partition)
         default: "1000"
       ufs:
-        description: Also register the SprdUfs driver (experimental, can hang boot)
-        default: "false"
+        description: Inject the SprdUfs storage driver (needed for Setup to see the disk)
+        default: "true"
       numproc:
         description: BCD numproc for the WinPE loader (0 = leave unset)
         default: "1"
