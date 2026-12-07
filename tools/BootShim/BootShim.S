@@ -53,6 +53,12 @@ _CopyLoop:
 	stp		x2, x3, [x5], #16
 	subs	x6, x6, #16
 	b.ne		_CopyLoop
+
+	/* Make the copied code visible to instruction fetch (Seuj09/edk2-sprd 82a86c5) */
+	dsb		sy
+	ic		iallu
+	dsb		sy
+	isb
 	ldr		x5, =UEFI_BASE
 
 _Entry:
