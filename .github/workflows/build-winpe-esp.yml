@@ -163,28 +163,21 @@ jobs:
           wimlib-imagex info boot_small.wim 1 --boot
           wimlib-imagex info boot_small.wim
 
-      - name: Add Windows drivers
+      - name: Prepare drivers and shell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p drv
           TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^touch-driver-' | sort -t- -k3 -n | tail -1 || true)
           echo "drivers release: ${TAG:-none}"
           if [ -n "$TAG" ]; then
-            mkdir -p drv
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
-            gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > drv/diag.cmd
             sed -i '/^PnpLockdown/d' drv/*.inf
-            gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/inject_drivers.py -H 'Accept: application/vnd.github.raw' > inject_drivers.py
-            ls -la drv
-            wimlib-imagex extract boot_small.wim 1 /Windows/System32/config/SYSTEM --dest-dir=hive2
-            SPECS="ChiponeTouch,ACPI\\SPRD9916,{745a17a0-74d3-11d0-b6fe-00a0c90f57da},HIDClass,3"
-            if [ "${{ inputs.ufs }}" = "true" ] && [ -f drv/SprdUfs.sys ]; then
-              SPECS="$SPECS SprdUfs,ACPI\\SPRD8000,{4d36e97b-e325-11ce-bfc1-08002be10318},SCSIAdapter,3"
-            fi
-            python3 inject_drivers.py hive2/SYSTEM $SPECS
-            wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
-            python3 - <<'PYEOF'
-          import glob
+          fi
+          mkdir -p diag
+          gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > diag/diag.cmd
+          wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
+          python3 - <<'PYEOF'
           import os
 
           p = "shl/winpeshl.ini"
@@ -207,35 +200,104 @@ jobs:
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
-            {
-              echo "add drv /drivers"
-              echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
-              echo "add hive2/SYSTEM /Windows/System32/config/SYSTEM"
-              echo "add drv/ChiponeTouch.sys /Windows/System32/drivers/ChiponeTouch.sys"
-              if [ "${{ inputs.ufs }}" = "true" ] && [ -f drv/SprdUfs.sys ]; then
-                echo "add drv/SprdUfs.sys /Windows/System32/drivers/SprdUfs.sys"
-              fi
-            } > wimcmds.txt
-            wimlib-imagex update boot_small.wim 1 < wimcmds.txt
-            wimlib-imagex info boot_small.wim 1 --boot
-          fi
+          {
+            echo "add diag/diag.cmd /drivers/diag.cmd"
+            echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+          } > wimcmds.txt
+          wimlib-imagex update boot_small.wim 1 < wimcmds.txt
+          wimlib-imagex info boot_small.wim 1 --boot
+
+      - name: Upload stage
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage
+          retention-days: 1
+          compression-level: 0
+          path: |
+            boot_small.wim
+            drv
+            iso/efi
+            iso/boot
+            iso/bootmgr
+            iso/bootmgr.efi
+
+  drivers:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage
+          path: stage
+
+      - name: Inject drivers offline with DISM
+        shell: pwsh
+        run: |
+          $mnt = "C:\mnt"
+          New-Item -ItemType Directory -Force $mnt | Out-Null
+          dism /Mount-Image /ImageFile:stage\boot_small.wim /Index:1 /MountDir:$mnt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $ok = $true
+          $infs = @("stage\drv\ChiponeTouch.inf")
+          if ("${{ inputs.ufs }}" -eq "true" -and (Test-Path stage\drv\SprdUfs.inf)) { $infs += "stage\drv\SprdUfs.inf" }
+          foreach ($inf in $infs) {
+            if (Test-Path $inf) {
+              dism /Image:$mnt /Add-Driver /Driver:$inf /ForceUnsigned
+              if ($LASTEXITCODE -ne 0) { $ok = $false }
+            }
+          }
+          dism /Image:$mnt /Get-Drivers
+          if ($ok) {
+            dism /Unmount-Image /MountDir:$mnt /Commit
+          } else {
+            dism /Unmount-Image /MountDir:$mnt /Discard
+            exit 1
+          }
+
+      - name: Upload final wim
+        uses: actions/upload-artifact@v4
+        with:
+          name: wim
+          retention-days: 1
+          compression-level: 0
+          path: stage/boot_small.wim
+
+  esp:
+    needs: drivers
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mtools dosfstools xz-utils
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage
+          path: stage
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wim
+          path: wim
 
       - name: Build ESP image
         run: |
           truncate -s "${{ inputs.esp_mb }}M" winesp.img
           mkfs.vfat -F 32 -n WINESP winesp.img
           mmd -i winesp.img ::/sources
-          mcopy -s -i winesp.img iso/efi ::/
-          [ -d iso/boot ] && mcopy -s -i winesp.img iso/boot ::/
-          [ -f iso/bootmgr.efi ] && mcopy -i winesp.img iso/bootmgr.efi ::/
-          [ -f iso/bootmgr ] && mcopy -i winesp.img iso/bootmgr ::/
-          mcopy -i winesp.img boot_small.wim ::/sources/boot.wim
+          mcopy -s -i winesp.img stage/iso/efi ::/
+          [ -d stage/iso/boot ] && mcopy -s -i winesp.img stage/iso/boot ::/
+          [ -f stage/iso/bootmgr.efi ] && mcopy -i winesp.img stage/iso/bootmgr.efi ::/
+          [ -f stage/iso/bootmgr ] && mcopy -i winesp.img stage/iso/bootmgr ::/
+          mcopy -i winesp.img wim/boot_small.wim ::/sources/boot.wim
           mdir -/ -i winesp.img :: | tail -40
 
       - name: Compress
         run: |
           xz -9e -T0 -k winesp.img
-          sha256sum winesp.img.xz > winesp.img.xz.sha256
           ls -la winesp.img.xz
 
       - name: Publish release
@@ -245,10 +307,8 @@ jobs:
           name: WinPE ARM64 ESP #${{ github.run_number }}
           prerelease: true
           body: |
-            ${{ steps.pick.outputs.title }} (uup ${{ steps.pick.outputs.uuid }})
-            boot.wim index ${{ inputs.wim_index }}, LZX, boot flag set
+            boot.wim index ${{ inputs.wim_index }}, drivers injected offline with DISM /ForceUnsigned
             xz -d winesp.img.xz
             spd_dump ... write_part winesp winesp.img
           files: |
             winesp.img.xz
-            winesp.img.xz.sha256
