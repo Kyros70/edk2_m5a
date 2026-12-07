@@ -1,16 +1,21 @@
 /*
- * ChiponeTouch.c - Chipone ICNL9916C (TDDI) touch on SPI3, UMS9230 / FreeYond M5A
- * Pure WDM HID minidriver (no KMDF / VHF). Polls the TCS frame over SPI3.
- * Progress counters are written to HKLM\\SOFTWARE\\ChiponeTouch for diag.cmd.
+ * ChiponeTouch.c - Chipone ICNL9916 / ICNL9916C (TDDI, flashless SPI) touch on SPI3, UMS9230 / FreeYond M5A
+ * Pure WDM HID minidriver (no KMDF / VHF). Downloads stock SRAM firmware on cold boot,
+ * polls TCS frames over SPI3, and logs diagnostic counters to HKLM\SOFTWARE\ChiponeTouch.
  */
 #include <ntddk.h>
 #include <hidport.h>
 #include "HidDescriptor.h"
 
+extern const UCHAR gIcnl9916cFw[];
+extern const ULONG gIcnl9916cFwSize;
+extern const ULONG gIcnl9916cFwCrc32;
+extern const UCHAR gIcnl9916NewFw[];
+extern const ULONG gIcnl9916NewFwSize;
+extern const ULONG gIcnl9916NewFwCrc32;
+
 #define TAG 'hCpS'
 
-#define SPI3_PA        0x20150000
-#define AP_GPIO_GRP    9
 #define GPIO_TP_IRQ    144
 #define GPIO_TP_RST    145
 #define GPIO_REG_DATA  0x00
@@ -19,13 +24,14 @@
 #define GPIO_REG_INEN  0x28
 #define GPIO_GRP_SIZE  0x80
 
-#define AP_APB_EN_OFF  0x000
+#define AP_APB_EN_OFF   0x000
+#define AP_APB_SPI3_EB  ((1UL << 8) | (1UL << 21))
 #define AP_CLK_SPI3_OFF 0x058
 
 #define TP_RES_X       720
 #define TP_RES_Y       1612
-#define SPI_SPEED_HZ   6000000
-#define SPI_SRC_HZ     192000000
+#define SPI_SRC_HZ     26000000UL
+#define SPI_SPEED_HZ   4333333UL      /* 26 MHz / (2 * (2 + 1)) = 4.33 MHz (<= 6 MHz) */
 
 #define TCS_RD_ADDR    0xF1
 #define TCS_WR_ADDR    0xF0
@@ -38,14 +44,20 @@
 #define MSG_SIZ        7
 #define EV_UP          4
 
+#define HWID_ICNL9916C  0x99C160UL
+#define SRAM_CHUNK_SIZE 1024UL
+
 #define R_TXD      0x00
 #define R_CLKD     0x04
 #define R_CTL0     0x08
 #define R_CTL1     0x0c
+#define R_CTL2     0x10
 #define R_CTL3     0x14
 #define R_CTL5     0x1c
+#define R_INT_EN   0x20
 #define R_INT_CLR  0x24
 #define R_INT_RAW  0x28
+#define R_STS2     0x34
 #define R_CTL6     0x40
 #define R_FIFO_RST 0x48
 #define R_CTL7     0x4c
@@ -54,7 +66,6 @@
 #define R_CTL10    0x5c
 #define R_CTL11    0x60
 #define FIFO_SZ    32
-
 
 #define PA_SPI3   0x20150000ULL
 #define PA_APB    0x20000000ULL
@@ -102,8 +113,11 @@ typedef struct _DEV_CTX {
     LONG        Reports;
     LONG        Resets;
     ULONG       LastRx;
+    ULONG       Hwid;
+    ULONG       FwLoaded;
     UCHAR       Tx[FRAME_SIZ];
     UCHAR       Rx[FRAME_SIZ];
+    UCHAR       SramBuf[4 + SRAM_CHUNK_SIZE];
     UCHAR       Prev[MAX_TOUCH];
     UCHAR       PrevCount;
 } DEV_CTX, *PDEV_CTX;
@@ -182,111 +196,181 @@ static VOID GpioDirOut(PDEV_CTX C, ULONG Gpio, BOOLEAN Level)
     GpioOrAnd(C, Gpio, GPIO_REG_DIR, Bit, 0);
 }
 
+static VOID SpiResetFifo(PDEV_CTX C)
+{
+    SpiW(C, R_FIFO_RST, 1);
+    SpiW(C, R_FIFO_RST, 0);
+}
+
 static VOID SpiHwInit(PDEV_CTX C)
 {
     ULONG V, Div;
     PULONG Eb = (PULONG)(C->Apb + AP_APB_EN_OFF);
     PULONG Mux = (PULONG)(C->Clk + AP_CLK_SPI3_OFF);
 
-    WRITE_REGISTER_ULONG(Eb, READ_REGISTER_ULONG(Eb) | (1UL << 8));
-    V = READ_REGISTER_ULONG(Mux);
-    V &= ~(0x3UL | (0x7UL << 8));
-    V |= 0x3;
-    WRITE_REGISTER_ULONG(Mux, V);
+    /* Enable both spi3_eb (bit 8) and spi3_lfin_eb (bit 21) */
+    WRITE_REGISTER_ULONG(Eb, READ_REGISTER_ULONG(Eb) | AP_APB_SPI3_EB);
+    /* Select ext-26m (parent 0, div 0 -> 26 MHz, always-on oscillator) */
+    WRITE_REGISTER_ULONG(Mux, 0);
+    KeStallExecutionProcessor(100);
 
-    V = SpiR(C, R_CTL0);
-    V &= ~((1UL << 13) | (1UL << 1) | (1UL << 0));
-    V |= (1UL << 1);
+    SpiW(C, R_INT_EN, 0);
+    SpiW(C, R_CTL2, SpiR(C, R_CTL2) & ~(1UL << 6));
+
+    /* Mode 0 (NG_TX), 8 bits per word, CS deasserted */
+    V = (1UL << 1) | (8UL << 2) | 0xF00UL;
     SpiW(C, R_CTL0, V);
     SpiW(C, R_CTL5, 0x09);
-    SpiW(C, R_FIFO_RST, 1);
-    SpiW(C, R_FIFO_RST, 0);
     V = SpiR(C, R_CTL7);
     V &= ~((0x7UL << 3) | (1UL << 15));
     SpiW(C, R_CTL7, V);
-    SpiW(C, R_INT_CLR, 0x33f);
     SpiW(C, R_CTL6, (2 << 8) | 8);
     SpiW(C, R_CTL3, (2 << 8) | 8);
-    Div = (SPI_SRC_HZ + (SPI_SPEED_HZ << 1) - 1) / (SPI_SPEED_HZ << 1) - 1;
+
+    Div = (SPI_SRC_HZ + (SPI_SPEED_HZ << 1) - 1) / (SPI_SPEED_HZ << 1);
+    if (Div > 0) Div--;
     SpiW(C, R_CLKD, Div);
-    V = SpiR(C, R_CTL0);
-    V &= ~(0x1FUL << 2);
-    V |= (8UL << 2);
-    SpiW(C, R_CTL0, V);
+
+    SpiResetFifo(C);
+    SpiW(C, R_INT_CLR, 0x33F);
+    SpiW(C, R_CTL1, SpiR(C, R_CTL1) & ~(3UL << 12));
 }
 
 static BOOLEAN SpiXfer(PDEV_CTX C, const UCHAR *Tx, UCHAR *Rx, ULONG Len)
 {
     ULONG V, Done = 0, N, I, Spin;
 
-    SpiHwInit(C);
+    SpiResetFifo(C);
+    SpiW(C, R_INT_CLR, 0x33F);
+
     V = SpiR(C, R_CTL1);
     V &= ~((3UL << 12) | (3UL << 14));
-    V |= (1UL << 14) | (3UL << 12);
+    if (Rx != NULL) {
+        V |= (1UL << 14) | (3UL << 12);   /* TX + RX */
+    } else {
+        V |= (1UL << 14) | (2UL << 12);   /* TX only */
+    }
     SpiW(C, R_CTL1, V);
 
     V = SpiR(C, R_CTL0);
-    SpiW(C, R_CTL0, V & ~(1UL << 8));
+    SpiW(C, R_CTL0, V & ~(1UL << 8));     /* CS0 low */
 
     while (Done < Len) {
         N = (Len - Done > FIFO_SZ) ? FIFO_SZ : (Len - Done);
         V = SpiR(C, R_CTL8) & ~0xFUL;
         SpiW(C, R_CTL8, V | (N >> 16));
         SpiW(C, R_CTL9, N & 0xFFFF);
-        V = SpiR(C, R_CTL10) & ~0xFUL;
-        SpiW(C, R_CTL10, V | (N >> 16));
-        SpiW(C, R_CTL11, N & 0xFFFF);
+        if (Rx != NULL) {
+            V = SpiR(C, R_CTL10) & ~0xFUL;
+            SpiW(C, R_CTL10, V | (N >> 16));
+            SpiW(C, R_CTL11, N & 0xFFFF);
+        }
         for (I = 0; I < N; I++) {
             WRITE_REGISTER_UCHAR(C->Spi + R_TXD, Tx[Done + I]);
         }
-        for (Spin = 0; Spin < 50000; Spin++) {
-            if (SpiR(C, R_INT_RAW) & (1UL << 9)) {
-                break;
+        if (Rx != NULL) {
+            for (Spin = 0; Spin < 50000; Spin++) {
+                if (SpiR(C, R_INT_RAW) & (1UL << 9)) break;
+                KeStallExecutionProcessor(1);
             }
-            KeStallExecutionProcessor(1);
-        }
-        if (Spin == 50000) {
-            V = SpiR(C, R_CTL1) & ~(3UL << 12);
-            SpiW(C, R_CTL1, V);
-            V = SpiR(C, R_CTL0);
-            SpiW(C, R_CTL0, V | 0xF00);
-            return FALSE;
-        }
-        for (I = 0; I < N; I++) {
-            Rx[Done + I] = READ_REGISTER_UCHAR(C->Spi + R_TXD);
+            if (Spin == 50000) goto Fail;
+            for (I = 0; I < N; I++) {
+                Rx[Done + I] = READ_REGISTER_UCHAR(C->Spi + R_TXD);
+            }
+        } else {
+            for (Spin = 0; Spin < 50000; Spin++) {
+                if (SpiR(C, R_INT_RAW) & (1UL << 8)) break;
+                KeStallExecutionProcessor(1);
+            }
+            if (Spin == 50000) goto Fail;
+            for (Spin = 0; Spin < 50000; Spin++) {
+                if ((SpiR(C, R_STS2) & (1UL << 8)) == 0) break;
+                KeStallExecutionProcessor(1);
+            }
         }
         SpiW(C, R_INT_CLR, (1UL << 8) | (1UL << 9));
         Done += N;
     }
 
-    V = SpiR(C, R_CTL1) & ~(3UL << 12);
-    SpiW(C, R_CTL1, V);
-    V = SpiR(C, R_CTL0);
-    SpiW(C, R_CTL0, V | 0xF00);
+    SpiW(C, R_CTL1, SpiR(C, R_CTL1) & ~(3UL << 12));
+    SpiW(C, R_CTL0, SpiR(C, R_CTL0) | 0xF00UL);
     return TRUE;
+
+Fail:
+    SpiW(C, R_CTL1, SpiR(C, R_CTL1) & ~(3UL << 12));
+    SpiW(C, R_CTL0, SpiR(C, R_CTL0) | 0xF00UL);
+    return FALSE;
 }
 
-static BOOLEAN ProgReadByte(PDEV_CTX C, ULONG Reg, UCHAR *Val)
+static BOOLEAN ProgRead(PDEV_CTX C, ULONG Reg, UCHAR *Out, ULONG Len)
 {
-    UCHAR Wr[6] = { 0 };
-    UCHAR Rd[6] = { 0 };
-
+    UCHAR Wr[16] = { 0 };
+    UCHAR Rd[16] = { 0 };
+    if (Len + 5 > sizeof(Wr)) return FALSE;
     Wr[0] = 0x61;
     Wr[1] = (UCHAR)(Reg >> 16);
     Wr[2] = (UCHAR)(Reg >> 8);
     Wr[3] = (UCHAR)Reg;
-    if (!SpiXfer(C, Wr, Rd, sizeof(Wr))) {
-        return FALSE;
-    }
-    *Val = Rd[5];
+    if (!SpiXfer(C, Wr, Rd, Len + 5)) return FALSE;
+    RtlCopyMemory(Out, &Rd[5], Len);
     return TRUE;
 }
 
-static VOID TpReset(PDEV_CTX C)
+static BOOLEAN ProgWriteByte(PDEV_CTX C, ULONG Reg, UCHAR Val)
+{
+    UCHAR Wr[5];
+    Wr[0] = 0x60;
+    Wr[1] = (UCHAR)(Reg >> 16);
+    Wr[2] = (UCHAR)(Reg >> 8);
+    Wr[3] = (UCHAR)Reg;
+    Wr[4] = Val;
+    return SpiXfer(C, Wr, NULL, sizeof(Wr));
+}
+
+static BOOLEAN ProgWriteU32(PDEV_CTX C, ULONG Reg, ULONG Val)
+{
+    UCHAR Wr[8];
+    Wr[0] = 0x60;
+    Wr[1] = (UCHAR)(Reg >> 16);
+    Wr[2] = (UCHAR)(Reg >> 8);
+    Wr[3] = (UCHAR)Reg;
+    Wr[4] = (UCHAR)(Val & 0xFF);
+    Wr[5] = (UCHAR)((Val >> 8) & 0xFF);
+    Wr[6] = (UCHAR)((Val >> 16) & 0xFF);
+    Wr[7] = (UCHAR)((Val >> 24) & 0xFF);
+    return SpiXfer(C, Wr, NULL, sizeof(Wr));
+}
+
+static BOOLEAN DownloadFirmwareToSram(PDEV_CTX C, const UCHAR *Fw, ULONG Size, ULONG Crc32)
+{
+    ULONG Off = 0;
+
+    while (Off < Size) {
+        ULONG Chunk = ((Size - Off) > SRAM_CHUNK_SIZE) ? SRAM_CHUNK_SIZE : (Size - Off);
+        C->SramBuf[0] = 0x60;
+        C->SramBuf[1] = (UCHAR)(Off >> 16);
+        C->SramBuf[2] = (UCHAR)(Off >> 8);
+        C->SramBuf[3] = (UCHAR)Off;
+        RtlCopyMemory(&C->SramBuf[4], Fw + Off, Chunk);
+        if (!SpiXfer(C, C->SramBuf, NULL, 4 + Chunk)) {
+            return FALSE;
+        }
+        Off += Chunk;
+    }
+
+    if (!ProgWriteU32(C, 0x01FFF0UL, 0xCC33555AUL)) return FALSE;
+    if (!ProgWriteU32(C, 0x01FFF8UL, Crc32))        return FALSE;
+    if (!ProgWriteU32(C, 0x01FFFCUL, Size))         return FALSE;
+    return TRUE;
+}
+
+static VOID TpResetAndLoadFw(PDEV_CTX C)
 {
     static const UCHAR Magic[4] = { 0xCC, 0x33, 0x55, 0x5A };
-    UCHAR Rd4[4], Wr[5], Rd[5], Mode;
+    UCHAR Mode = 0xFF;
+    UCHAR IdBuf[4] = { 0 };
     ULONG Try;
+    BOOLEAN InProg = FALSE;
 
     GpioDirIn(C, GPIO_TP_IRQ);
     for (Try = 0; Try < 5; Try++) {
@@ -296,19 +380,37 @@ static VOID TpReset(PDEV_CTX C)
         SleepMs(10);
         GpioSet(C, GPIO_TP_RST, TRUE);
         SleepMs(40);
-        Mode = 0xFF;
-        SpiXfer(C, Magic, Rd4, sizeof(Magic));
+        SpiXfer(C, Magic, NULL, sizeof(Magic));
         SleepMs(5);
-        if (ProgReadByte(C, 0x30011, &Mode) && ((Mode & 7) == 2)) {
+        Mode = 0xFF;
+        if (ProgRead(C, 0x30011UL, &Mode, 1) && ((Mode & 7) == 2)) {
+            InProg = TRUE;
             break;
         }
     }
-    DbgPrint("ChiponeTouch: program mode readback 0x%02x after %lu tries\n", Mode, Try + 1);
+    LogVal(L"ProgMode", Mode);
 
-    Wr[0] = 0x60; Wr[1] = 0x03; Wr[2] = 0x00; Wr[3] = 0x10; Wr[4] = 0x03;
-    SpiXfer(C, Wr, Rd, sizeof(Wr));
-    SleepMs(30);
-    SleepMs(300);
+    C->FwLoaded = 0;
+    if (InProg) {
+        const UCHAR *Fw;
+        ULONG Size, Crc32;
+        if (ProgRead(C, 0x30000UL, IdBuf, 4)) {
+            C->Hwid = (ULONG)IdBuf[0] | ((ULONG)IdBuf[1] << 8) |
+                      ((ULONG)IdBuf[2] << 16) | ((ULONG)IdBuf[3] << 24);
+        }
+        LogVal(L"Hwid", C->Hwid & 0xFFFFFFUL);
+
+        if ((C->Hwid & 0xFFFFFFUL) == HWID_ICNL9916C) {
+            Fw = gIcnl9916cFw; Size = gIcnl9916cFwSize; Crc32 = gIcnl9916cFwCrc32;
+        } else {
+            Fw = gIcnl9916NewFw; Size = gIcnl9916NewFwSize; Crc32 = gIcnl9916NewFwCrc32;
+        }
+        C->FwLoaded = DownloadFirmwareToSram(C, Fw, Size, Crc32) ? 1 : 0;
+    }
+    LogVal(L"FwLoaded", C->FwLoaded);
+
+    ProgWriteByte(C, 0x30010UL, 0x03);
+    SleepMs(50);
     C->FailCount = 0;
 }
 
@@ -355,7 +457,6 @@ static VOID ClearReadyFlag(PDEV_CTX C)
     }
 }
 
-
 /* ---------- cancel-safe read queue ---------- */
 
 static VOID CsqInsert(PIO_CSQ Csq, PIRP Irp)
@@ -373,9 +474,7 @@ static PIRP CsqPeek(PIO_CSQ Csq, PIRP Irp, PVOID Ctx)
     PDEV_CTX C = CONTAINING_RECORD(Csq, DEV_CTX, Csq);
     PLIST_ENTRY E = (Irp == NULL) ? C->IrpList.Flink : Irp->Tail.Overlay.ListEntry.Flink;
     UNREFERENCED_PARAMETER(Ctx);
-    if (E == &C->IrpList) {
-        return NULL;
-    }
+    if (E == &C->IrpList) return NULL;
     return CONTAINING_RECORD(E, IRP, Tail.Overlay.ListEntry);
 }
 static VOID CsqLock(PIO_CSQ Csq, PKIRQL Irql)
@@ -462,9 +561,8 @@ static VOID SubmitReport(PDEV_CTX C, ULONG Num)
             N++;
         }
     }
-    if (N == 0) {
-        return;
-    }
+    if (N == 0) return;
+
     RtlCopyMemory(C->Prev, Now, NowCount);
     C->PrevCount = NowCount;
     R.ScanTime = (USHORT)((KeQueryInterruptTime() / 1000) & 0xFFFF);
@@ -511,9 +609,18 @@ static VOID WorkerThread(PVOID Ctx)
     T.QuadPart = -(LONGLONG)10 * 10000;   /* 10 ms */
     LogVal(L"Stage", 4);
     SpiHwInit(C);
+    GpioDirIn(C, GPIO_TP_IRQ);
     C->ReadCmd = TCS_CMD_POLL;
-    TpReset(C);
-    C->Resets++;
+
+    /* Reuse firmware if UEFI already loaded valid SRAM firmware; otherwise load now */
+    if (!ReadFrame(C)) {
+        TpResetAndLoadFw(C);
+        C->Resets++;
+    } else {
+        ClearReadyFlag(C);
+        C->FwLoaded = 2; /* reused from UEFI */
+        LogVal(L"FwLoaded", 2);
+    }
     LogVal(L"Stage", 5);
 
     while (KeWaitForSingleObject(&C->Stop, Executive, KernelMode, FALSE, &T) == STATUS_TIMEOUT) {
@@ -540,7 +647,7 @@ static VOID WorkerThread(PVOID Ctx)
             ClearReadyFlag(C);
             if (C->FailCount == 100 && !C->ResetDone) {
                 C->ResetDone = TRUE;
-                TpReset(C);
+                TpResetAndLoadFw(C);
                 C->Resets++;
             }
             continue;
