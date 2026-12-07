@@ -91,6 +91,22 @@ SprdDisablePmicWatchdog (
       DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC disabled, CTRL now 0x%x MODEN 0x%x\n", mLastPmCtrl, SprdAdiRead (PMIC_MODULE_EN)));
     }
   }
+
+  /*
+   * Second SC2730 watchdog block at 0x80, disarmed the same way by
+   * Seuj09/edk2-sprd (82a86c5, verified on UMS9230 hardware).
+   */
+  {
+    UINT16  Ctrl2 = SprdAdiRead (0x80 + 0x08);
+    if ((Ctrl2 & (BIT1 | BIT3)) != 0) {
+      SprdAdiWrite (0x80 + 0x20, 0xE551);
+      SprdAdiWrite (0x80 + 0x08, (UINT16)(Ctrl2 & ~(BIT1 | BIT3)));
+      SprdAdiWrite (0x80 + 0x20, (UINT16)(~0xE551));
+      if (!mQuiet) {
+        DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC block 0x80 disarmed (was 0x%x)\n", Ctrl2));
+      }
+    }
+  }
 }
 
 STATIC
