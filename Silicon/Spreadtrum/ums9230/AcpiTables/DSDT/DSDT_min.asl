@@ -45,18 +45,6 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
             Name (_UID, 5)
             Method (_STA, 0, NotSerialized) { Return (0x0F) }
         }
-        Device (CPU6)
-        {
-            Name (_HID, "ACPI0007")
-            Name (_UID, 6)
-            Method (_STA, 0, NotSerialized) { Return (0x0F) }
-        }
-        Device (CPU7)
-        {
-            Name (_HID, "ACPI0007")
-            Name (_UID, 7)
-            Method (_STA, 0, NotSerialized) { Return (0x0F) }
-        }
         Device (TCH0)
         {
             Name (_HID, "SPRD9916")
