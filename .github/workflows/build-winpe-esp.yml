@@ -177,12 +177,28 @@ jobs:
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
             sed -i '/^PnpLockdown/d' drv/*.inf
           fi
-          wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl 2>/dev/null || true
-          if [ ! -f shl/winpeshl.ini ]; then
-            mkdir -p shl
-            printf '[LaunchApps]\r\n%%SYSTEMDRIVE%%\\sources\\setup.exe\r\n' > shl/winpeshl.ini
-            echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini" > wimcmds.txt
+          IDX="${{ inputs.wim_index }}"
+          if [ "$IDX" = "1" ]; then
+            mkdir -p chk shl
+            for f in ufs-check.cmd shell.cmd dp.txt; do
+              gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/$f -H 'Accept: application/vnd.github.raw' | sed 's/\r$//; s/$/\r/' > chk/$f
+            done
+            printf '[LaunchApps]\r\n%%SYSTEMROOT%%\\System32\\cmd.exe, /c X:\\drivers\\shell.cmd\r\n' > shl/winpeshl.ini
+            {
+              echo "add chk/ufs-check.cmd /drivers/ufs-check.cmd"
+              echo "add chk/shell.cmd /drivers/shell.cmd"
+              echo "add chk/dp.txt /drivers/dp.txt"
+              echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+            } > wimcmds.txt
             wimlib-imagex update boot_small.wim 1 < wimcmds.txt
+          else
+            wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl 2>/dev/null || true
+            if [ ! -f shl/winpeshl.ini ]; then
+              mkdir -p shl
+              printf '[LaunchApps]\r\n%%SYSTEMDRIVE%%\\sources\\setup.exe\r\n' > shl/winpeshl.ini
+              echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini" > wimcmds.txt
+              wimlib-imagex update boot_small.wim 1 < wimcmds.txt
+            fi
           fi
           wimlib-imagex info boot_small.wim 1 --boot
 
