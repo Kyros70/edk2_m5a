@@ -21,6 +21,9 @@ on:
       numproc:
         description: BCD numproc for the WinPE loader (0 = leave unset)
         default: "1"
+      touch:
+        description: Inject the ChiponeTouch driver (false = skip it, to test if it hangs the phone)
+        default: "true"
       launch_setup:
         description: Also start Windows Setup next to diag.cmd (false = diag.cmd only, to isolate black screens)
         default: "false"
@@ -244,6 +247,40 @@ jobs:
           name: stage
           path: stage
 
+      - name: Get WDK tools (Inf2Cat)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk | Out-Null
+          curl.exe -fsSL -o C:\wdk\wdkx64.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/$ver/microsoft.windows.wdk.x64.$ver.nupkg"
+          Expand-Archive -Path C:\wdk\wdkx64.zip -DestinationPath C:\wdk\x64 -Force
+
+      - name: Catalog and test-sign drivers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $inf2cat = Get-ChildItem "C:\wdk\x64" -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          Write-Host "Inf2Cat:  $($inf2cat.FullName)"
+          Write-Host "SignTool: $($signtool.FullName)"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          foreach ($name in @("ChiponeTouch", "SprdUfs")) {
+            $inf = "stage\drv\$name.inf"
+            $sys = "stage\drv\$name.sys"
+            if (-not ((Test-Path $inf) -and (Test-Path $sys))) { continue }
+            $dir = "C:\drv_out\$name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Copy-Item $inf, $sys $dir -Force
+            & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
+            if ($LASTEXITCODE -ne 0) { Write-Host "Inf2Cat warning (non-fatal with /ForceUnsigned): $LASTEXITCODE" }
+            Get-ChildItem "$dir\*.sys", "$dir\*.cat" | ForEach-Object {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.FullName)" }
+            }
+            Get-ChildItem $dir
+          }
+
       - name: Inject drivers offline with DISM
         shell: pwsh
         run: |
@@ -252,13 +289,17 @@ jobs:
           dism /Mount-Image /ImageFile:stage\boot_small.wim /Index:1 /MountDir:$mnt
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $ok = $true
-          $infs = @("stage\drv\ChiponeTouch.inf")
-          if ("${{ inputs.ufs }}" -eq "true" -and (Test-Path stage\drv\SprdUfs.inf)) { $infs += "stage\drv\SprdUfs.inf" }
+          $infs = @()
+          if ("${{ inputs.touch }}" -eq "true" -and (Test-Path C:\drv_out\ChiponeTouch\ChiponeTouch.inf)) { $infs += "C:\drv_out\ChiponeTouch\ChiponeTouch.inf" }
+          if ("${{ inputs.ufs }}" -eq "true" -and (Test-Path C:\drv_out\SprdUfs\SprdUfs.inf)) { $infs += "C:\drv_out\SprdUfs\SprdUfs.inf" }
           foreach ($inf in $infs) {
-            if (Test-Path $inf) {
-              dism /Image:$mnt /Add-Driver /Driver:$inf /ForceUnsigned
-              if ($LASTEXITCODE -ne 0) { $ok = $false }
-            }
+            dism /Image:$mnt /Add-Driver /Driver:$inf /ForceUnsigned
+            if ($LASTEXITCODE -ne 0) { $ok = $false }
+          }
+          reg load HKLM\WINPE_SYS "$mnt\Windows\System32\config\SYSTEM"
+          if ($LASTEXITCODE -eq 0) {
+            reg add "HKLM\WINPE_SYS\ControlSet001\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 1 /f
+            reg unload HKLM\WINPE_SYS
           }
           dism /Image:$mnt /Get-Drivers
           if ($ok) {
