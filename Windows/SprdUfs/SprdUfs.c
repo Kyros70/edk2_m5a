@@ -20,8 +20,9 @@ static VOID DiagWrite(PCWSTR ValueName, ULONG Value)
 }
 
 /*
- * MmNonCached memory is Device memory on ARM64: memcpy/memset can use unaligned or
- * wide stores there and fault with STATUS_DATATYPE_MISALIGNMENT (0x80000002).
+ * Uncached (MmNonCached) memory is Device memory on ARM64: memcpy/memset can use unaligned or
+ * wide stores there and fault with STATUS_DATATYPE_MISALIGNMENT (0x80000002). DMA memory is
+ * therefore MmWriteCombined (Normal non-cacheable), and these byte loops stay as a second guard.
  * Everything that touches it goes through these byte loops; volatile stops the
  * compiler from turning them back into memcpy/memset calls.
  */
@@ -43,6 +44,17 @@ static VOID DevCopyFrom(PUCHAR Dst, PVOID Src, ULONG Len)
     while (Len--) *Dst++ = *S++;
 }
 
+static PVOID gDriverBase = NULL;
+static volatile ULONG gFaultCode = 0;
+static volatile ULONG gFaultOff = 0;
+
+static LONG SprdFaultFilter(PEXCEPTION_POINTERS Info)
+{
+    gFaultCode = (ULONG)Info->ExceptionRecord->ExceptionCode;
+    gFaultOff = (ULONG)((ULONG_PTR)Info->ExceptionRecord->ExceptionAddress - (ULONG_PTR)gDriverBase);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static ULONG ReadReg(PSPRD_UFS_EXT Dev, ULONG Off)
 {
     return READ_REGISTER_ULONG((PULONG)(Dev->Mmio + Off));
@@ -56,11 +68,11 @@ static VOID WriteReg(PSPRD_UFS_EXT Dev, ULONG Off, ULONG Val)
 static VOID FreeDma(PSPRD_UFS_EXT Dev)
 {
     if (Dev->BounceBase) {
-        MmFreeContiguousMemory(Dev->BounceBase);
+        MmFreeContiguousMemorySpecifyCache(Dev->BounceBase, BOUNCE_BYTES, MmWriteCombined);
         Dev->BounceBase = NULL;
     }
     if (Dev->TrlBase) {
-        MmFreeContiguousMemory(Dev->TrlBase);
+        MmFreeContiguousMemorySpecifyCache(Dev->TrlBase, 4096, MmWriteCombined);
         Dev->TrlBase = NULL;
         Dev->UcdBase = NULL;
     }
@@ -82,14 +94,14 @@ static NTSTATUS UfsInit(PSPRD_UFS_EXT Dev)
     Low.QuadPart = 0;
     High.QuadPart = 0xFFFFFFFFULL;
     Boundary.QuadPart = 0;
-    Dev->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, Low, High, Boundary, MmNonCached);
+    Dev->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, Low, High, Boundary, MmWriteCombined);
     if (Dev->TrlBase == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     SprdZeroMemory(Dev->TrlBase, 4096);
     Dev->TrlPa = MmGetPhysicalAddress(Dev->TrlBase);
     Dev->UcdBase = Dev->TrlBase + 1024;
     Dev->UcdPa.QuadPart = Dev->TrlPa.QuadPart + 1024;
 
-    Dev->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, Low, High, Boundary, MmNonCached);
+    Dev->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, Low, High, Boundary, MmWriteCombined);
     if (Dev->BounceBase == NULL) {
         FreeDma(Dev);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -472,6 +484,36 @@ static NTSTATUS SprdAddDeviceWrapper(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT
     return Status;
 }
 
+static ULONG SprdBringUp(PSPRD_UFS_EXT Dev)
+{
+    NTSTATUS Status;
+    UCHAR Tur[16];
+
+    Status = UfsInit(Dev);
+    DiagWrite(L"InitStatus", (ULONG)Status);
+    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
+    DiagWrite(L"Stage", 5);
+
+    SprdZeroMemory(Tur, sizeof(Tur));
+    Status = UfsScsi(Dev, 0, Tur, 6, 0, NULL, 0);
+    DiagWrite(L"TurStatus", (ULONG)Status);
+    DiagWrite(L"Stage", 6);
+
+    Status = UfsReadCapacity(Dev);
+    DiagWrite(L"CapStatus", (ULONG)Status);
+    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
+    DiagWrite(L"Stage", 7);
+    DiagWrite(L"BlockSize", Dev->BlockSize);
+    DiagWrite(L"LastLbaLo", (ULONG)Dev->LastLba);
+    DiagWrite(L"LastLbaHi", (ULONG)(Dev->LastLba >> 32));
+
+    Dev->Ready = TRUE;
+    LoadGpt(Dev);
+    DiagWrite(L"Stage", 8);
+    DiagWrite(L"FoundRet", 1);
+    return SP_RETURN_FOUND;
+}
+
 static ULONG SprdFindAdapterCommon(PVOID DeviceExtension, PPORT_CONFIGURATION_INFORMATION ConfigInfo, PBOOLEAN Again, BOOLEAN IsVirtual)
 {
     PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
@@ -511,24 +553,19 @@ static ULONG SprdFindAdapterCommon(PVOID DeviceExtension, PPORT_CONFIGURATION_IN
     }
     DiagWrite(L"Stage", 3);
 
-    Status = UfsInit(Dev);
-    DiagWrite(L"InitStatus", (ULONG)Status);
-    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
-    DiagWrite(L"Stage", 4);
-
-    Status = UfsScsi(Dev, 0, (UCHAR[16]){ 0 }, 6, 0, NULL, 0);
-    DiagWrite(L"TurStatus", (ULONG)Status);
-    Status = UfsReadCapacity(Dev);
-    DiagWrite(L"CapStatus", (ULONG)Status);
-    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
-    DiagWrite(L"BlockSize", Dev->BlockSize);
-    DiagWrite(L"LastLbaLo", (ULONG)Dev->LastLba);
-    DiagWrite(L"LastLbaHi", (ULONG)(Dev->LastLba >> 32));
-
-    Dev->Ready = TRUE;
-    LoadGpt(Dev);
-    DiagWrite(L"FoundRet", 1);
-    return SP_RETURN_FOUND;
+    {
+        ULONG Result = SP_RETURN_ERROR;
+        __try {
+            Result = SprdBringUp(Dev);
+        } __except (SprdFaultFilter(GetExceptionInformation())) {
+            Result = SP_RETURN_ERROR;
+        }
+        if (gFaultCode != 0) {
+            DiagWrite(L"FaultCode", gFaultCode);
+            DiagWrite(L"FaultOffset", gFaultOff);
+        }
+        return Result;
+    }
 }
 
 static ULONG SprdHwFindAdapterVirt(PVOID DeviceExtension, PVOID HwContext, PVOID BusInformation, PVOID LowerDevice, PCHAR ArgumentString, PPORT_CONFIGURATION_INFORMATION ConfigInfo, PBOOLEAN Again)
@@ -570,7 +607,11 @@ static BOOLEAN SprdHwStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb)
     KeAcquireSpinLock(&Dev->IoLock, &OldIrql);
     switch (Srb->Function) {
         case SRB_FUNCTION_EXECUTE_SCSI:
-            SrbStatus = HandleScsiCmd(Dev, Srb);
+            __try {
+                SrbStatus = HandleScsiCmd(Dev, Srb);
+            } __except (SprdFaultFilter(GetExceptionInformation())) {
+                SrbStatus = SRB_STATUS_ERROR;
+            }
             break;
         case SRB_FUNCTION_FLUSH:
         case SRB_FUNCTION_SHUTDOWN:
@@ -603,6 +644,10 @@ static BOOLEAN SprdHwResetBus(PVOID DeviceExtension, ULONG PathId)
 static VOID SprdHwFreeAdapterResources(PVOID DeviceExtension)
 {
     PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
+    if (gFaultCode != 0) {
+        DiagWrite(L"FaultCode", gFaultCode);
+        DiagWrite(L"FaultOffset", gFaultOff);
+    }
     FreeDma(Dev);
     if (Dev->Mmio != NULL) {
         MmUnmapIoSpace(Dev->Mmio, UFS_REG_SIZE);
@@ -650,6 +695,7 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
     ULONG Status;
     PDRIVER_OBJECT DrvObj = (PDRIVER_OBJECT)DriverObject;
 
+    gDriverBase = ((PDRIVER_OBJECT)DriverObject)->DriverStart;
     DiagWrite(L"Stage", 1);
 
     SprdZeroMemory(&VirtInit, sizeof(VirtInit));
