@@ -21,6 +21,9 @@ on:
       numproc:
         description: BCD numproc for the WinPE loader (0 = leave unset)
         default: "1"
+      launch_setup:
+        description: Also start Windows Setup next to diag.cmd (false = diag.cmd only, to isolate black screens)
+        default: "false"
       wim_index:
         description: boot.wim index to keep (1 = WinPE, 2 = Setup)
         default: "2"
@@ -166,6 +169,7 @@ jobs:
       - name: Prepare drivers and shell
         env:
           GH_TOKEN: ${{ github.token }}
+          LAUNCH_SETUP: ${{ inputs.launch_setup }}
         run: |
           mkdir -p drv
           TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^touch-driver-' | sort -t- -k3 -n | tail -1 || true)
@@ -180,6 +184,7 @@ jobs:
           python3 - <<'PYEOF'
           import os
 
+          launch = os.environ.get("LAUNCH_SETUP") == "true"
           p = "shl/winpeshl.ini"
           lines = ["%SYSTEMROOT%\\System32\\cmd.exe, /c X:\\drivers\\diag.cmd"]
           if os.path.exists(p):
@@ -199,13 +204,13 @@ jobs:
                   if l.strip().lower() == "[launchapps]":
                       seen = True
                   fixed.append(l)
-              out = fixed
+              out = fixed if launch else [l for l in fixed if l.strip().startswith("[") or not l.strip()]
               out.extend(lines)
               txt = "\n".join(out)
           else:
               os.makedirs("shl", exist_ok=True)
               enc = "utf-8"
-              txt = "[LaunchApps]\n%SYSTEMROOT%\\System32\\cmd.exe, /c start \"\" %SYSTEMDRIVE%\\sources\\setup.exe\n" + "\n".join(lines) + "\n"
+              txt = "[LaunchApps]\n" + ("%SYSTEMROOT%\\System32\\cmd.exe, /c start \"\" %SYSTEMDRIVE%\\sources\\setup.exe\n" if launch else "") + "\n".join(lines) + "\n"
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
