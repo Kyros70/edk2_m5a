@@ -193,20 +193,17 @@ jobs:
               raw = open(p, "rb").read()
               enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
               txt = raw.decode(enc).replace("\r\n", "\n")
-              out = []
-              done = False
-              for l in txt.split("\n"):
-                  out.append(l)
-                  if l.strip().lower() == "[launchapps]" and not done:
-                      out.extend(lines)
-                      done = True
-              if not done:
-                  out = ["[LaunchApps]"] + lines + out
+              out = [l for l in txt.split("\n")]
+              while out and not out[-1].strip():
+                  out.pop()
+              if not any(l.strip().lower() == "[launchapps]" for l in out):
+                  out = ["[LaunchApps]"] + out
+              out.extend(lines)
               txt = "\n".join(out)
           else:
               os.makedirs("shl", exist_ok=True)
               enc = "utf-8"
-              txt = "[LaunchApps]\n" + "\n".join(lines) + "\n%SYSTEMDRIVE%\\sources\\setup.exe\n"
+              txt = "[LaunchApps]\n%SYSTEMDRIVE%\\sources\\setup.exe\n" + "\n".join(lines) + "\n"
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
