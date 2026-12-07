@@ -19,10 +19,28 @@ static VOID DiagWrite(PCWSTR ValueName, ULONG Value)
     (VOID)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"SprdUfs\\Diag", ValueName, REG_DWORD, &Value, sizeof(Value));
 }
 
+/*
+ * MmNonCached memory is Device memory on ARM64: memcpy/memset can use unaligned or
+ * wide stores there and fault with STATUS_DATATYPE_MISALIGNMENT (0x80000002).
+ * Everything that touches it goes through these byte loops; volatile stops the
+ * compiler from turning them back into memcpy/memset calls.
+ */
 static VOID SprdZeroMemory(PVOID Ptr, ULONG Len)
 {
-    PUCHAR P = (PUCHAR)Ptr;
+    volatile UCHAR *P = (volatile UCHAR *)Ptr;
     while (Len--) *P++ = 0;
+}
+
+static VOID DevCopyTo(PVOID Dst, const UCHAR *Src, ULONG Len)
+{
+    volatile UCHAR *D = (volatile UCHAR *)Dst;
+    while (Len--) *D++ = *Src++;
+}
+
+static VOID DevCopyFrom(PUCHAR Dst, PVOID Src, ULONG Len)
+{
+    volatile UCHAR *S = (volatile UCHAR *)Src;
+    while (Len--) *Dst++ = *S++;
 }
 
 static ULONG ReadReg(PSPRD_UFS_EXT Dev, ULONG Off)
@@ -108,7 +126,7 @@ static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR C
     SprdZeroMemory(U, UCD_OFFSET_PRDT + 16);
 
     if (Dir == 1 && Data != NULL && DataLen != 0) {
-        RtlCopyMemory(Dev->BounceBase, Data, DataLen);
+        DevCopyTo(Dev->BounceBase, (const UCHAR *)Data, DataLen);
     }
 
     U[0] = UPIU_TRANSACTION_CMD;
@@ -164,7 +182,7 @@ static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR C
     }
 
     if (DataLen != 0 && Dir == 2) {
-        RtlCopyMemory(Data, Dev->BounceBase, DataLen);
+        DevCopyFrom((PUCHAR)Data, Dev->BounceBase, DataLen);
     }
     return STATUS_SUCCESS;
 }
