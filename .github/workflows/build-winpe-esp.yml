@@ -24,9 +24,6 @@ on:
       touch:
         description: Inject the ChiponeTouch driver (false = skip it, to test if it hangs the phone)
         default: "true"
-      launch_setup:
-        description: Also start Windows Setup next to diag.cmd (false = diag.cmd only, to isolate black screens)
-        default: "false"
       wim_index:
         description: boot.wim index to keep (1 = WinPE, 2 = Setup)
         default: "2"
@@ -172,7 +169,6 @@ jobs:
       - name: Prepare drivers and shell
         env:
           GH_TOKEN: ${{ github.token }}
-          LAUNCH_SETUP: ${{ inputs.launch_setup }}
         run: |
           mkdir -p drv
           TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName -q '.[].tagName' | grep '^touch-driver-' | sort -t- -k3 -n | tail -1 || true)
@@ -181,47 +177,13 @@ jobs:
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
             sed -i '/^PnpLockdown/d' drv/*.inf
           fi
-          mkdir -p diag
-          gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag-lite.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > diag/diag.cmd
-          wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
-          python3 - <<'PYEOF'
-          import os
-
-          launch = os.environ.get("LAUNCH_SETUP") == "true"
-          p = "shl/winpeshl.ini"
-          lines = ["%SYSTEMROOT%\\System32\\cmd.exe, /c X:\\drivers\\diag.cmd", "%SYSTEMROOT%\\System32\\cmd.exe"]
-          if os.path.exists(p):
-              raw = open(p, "rb").read()
-              enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-              txt = raw.decode(enc).replace("\r\n", "\n")
-              out = [l for l in txt.split("\n")]
-              while out and not out[-1].strip():
-                  out.pop()
-              if not any(l.strip().lower() == "[launchapps]" for l in out):
-                  out = ["[LaunchApps]"] + out
-              fixed = []
-              seen = False
-              for l in out:
-                  if seen and l.strip() and not l.strip().startswith("["):
-                      l = "%SYSTEMROOT%\\System32\\cmd.exe, /c start \"\" " + l.replace(",", "", 1)
-                  if l.strip().lower() == "[launchapps]":
-                      seen = True
-                  fixed.append(l)
-              out = fixed if launch else [l for l in fixed if l.strip().startswith("[") or not l.strip()]
-              out.extend(lines)
-              txt = "\n".join(out)
-          else:
-              os.makedirs("shl", exist_ok=True)
-              enc = "utf-8"
-              txt = "[LaunchApps]\n" + ("%SYSTEMROOT%\\System32\\cmd.exe, /c start \"\" %SYSTEMDRIVE%\\sources\\setup.exe\n" if launch else "") + "\n".join(lines) + "\n"
-          open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
-          print(open(p, "rb").read().decode(enc, "ignore"))
-          PYEOF
-          {
-            echo "add diag/diag.cmd /drivers/diag.cmd"
-            echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
-          } > wimcmds.txt
-          wimlib-imagex update boot_small.wim 1 < wimcmds.txt
+          wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl 2>/dev/null || true
+          if [ ! -f shl/winpeshl.ini ]; then
+            mkdir -p shl
+            printf '[LaunchApps]\r\n%%SYSTEMDRIVE%%\\sources\\setup.exe\r\n' > shl/winpeshl.ini
+            echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini" > wimcmds.txt
+            wimlib-imagex update boot_small.wim 1 < wimcmds.txt
+          fi
           wimlib-imagex info boot_small.wim 1 --boot
 
       - name: Upload stage
