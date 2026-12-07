@@ -138,6 +138,12 @@ if [ -f "$DRV_DIR/WDM" ]; then
   for LIBNAME in ntoskrnl.lib hal.lib hidclass.lib BufferOverflowFastFailK.lib; do
     LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
   done
+elif [ -f "$DRV_DIR/STORPORT" ]; then
+  ENTRY=DriverEntry
+  echo "mode: Storport miniport"
+  for LIBNAME in ntoskrnl.lib hal.lib storport.lib BufferOverflowFastFailK.lib; do
+    LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
+  done
 else
   for LIBNAME in ntoskrnl.lib hal.lib wmilib.lib BufferOverflowFastFailK.lib vhfkm.lib; do
     LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")

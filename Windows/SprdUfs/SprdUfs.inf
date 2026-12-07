@@ -1,50 +1,59 @@
+;
+; SprdUfs.inf - Unisoc UMS9230 UFS host controller, Storport miniport (ACPI\SPRD8000)
+; Storport/ACPIBus registration pattern from Seuj09/edk2-sprd (sprdsdhc.inf)
+;
+
 [Version]
-Signature="$WINDOWS NT$"
-Class=DiskDrive
-ClassGuid={4D36E967-E325-11CE-BFC1-08002BE10318}
-Provider=%ProviderName%
-DriverVer=12/06/2026,1.0.0.0
-PnpLockdown=1
-
-[Manufacturer]
-%ProviderName%=Standard,NTarm64
-
-[Standard.NTarm64]
-%DeviceDesc%=Install,ACPI\SPRD8000
-
-[SourceDisksNames]
-1=%DiskName%
-
-[SourceDisksFiles]
-SprdUfs.sys=1
+Signature   = "$WINDOWS NT$"
+Class       = SCSIAdapter
+ClassGuid   = {4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = 12/07/2026,1.0.0.0
+CatalogFile = SprdUfs.cat
+PnpLockdown = 1
 
 [DestinationDirs]
-DefaultDestDir=13
+DefaultDestDir = 12
 
-[Install.NT]
-CopyFiles=Drivers.Files
+[SourceDisksNames]
+1 = %DiskName%,,,""
 
-[Drivers.Files]
+[SourceDisksFiles]
+SprdUfs.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = SprdUfs_Inst, ACPI\SPRD8000
+
+[SprdUfs_Inst.NT]
+CopyFiles = SprdUfs_CopyFiles
+
+[SprdUfs_CopyFiles]
 SprdUfs.sys
 
-[Install.NT.Services]
-AddService=SprdUfs,0x00000002,Service.Inst
+[SprdUfs_Inst.NT.Services]
+AddService = SprdUfs, 0x00000002, SprdUfs_Service_Inst
 
-[Service.Inst]
-DisplayName=%DeviceDesc%
-ServiceType=1
-StartType=0
-ErrorControl=1
-ServiceBinary=%13%\SprdUfs.sys
-LoadOrderGroup=Boot Bus Extender
+[SprdUfs_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 1
+LoadOrderGroup = SCSI Miniport
+ServiceBinary  = %12%\SprdUfs.sys
+AddReg         = SprdUfs_PnpInterface_AddReg
 
-[Install.NT.Wdf]
-KmdfService=SprdUfs,Wdf.Install
-
-[Wdf.Install]
-KmdfLibraryVersion=1.15
+[SprdUfs_PnpInterface_AddReg]
+HKR, "Parameters\PnpInterface", "0",  0x00010001, 1
+HKR, "Parameters\PnpInterface", "15", 0x00010001, 1
+HKR, "Parameters\PnpInterface", "17", 0x00010001, 1
+HKR, "Parameters", "BusType", 0x00010001, 0x0000000B
+HKR, "Parameters\Device", "NumberOfRequests", 0x00010001, 1
 
 [Strings]
-ProviderName="Kyros70"
-DeviceDesc="Spreadtrum UMS9230 UFS Controller"
-DiskName="SprdUfs"
+ProviderName = "Kyros70"
+DiskName     = "Unisoc UMS9230 UFS Driver Disk"
+DeviceDesc   = "Unisoc UMS9230 UFS Host Controller"
+ServiceDesc  = "Unisoc UMS9230 UFS Storport Miniport"
