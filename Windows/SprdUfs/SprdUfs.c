@@ -116,9 +116,9 @@ static NTSTATUS UfsInit(PSPRD_UFS_EXT Dev)
 /* Dir: 0 none, 1 write, 2 read.  Polled, one command at a time (caller holds IoLock). */
 static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR CdbLen, UCHAR Dir, PVOID Data, ULONG DataLen)
 {
-    PUCHAR U = Dev->UcdBase;
-    PULONG T = (PULONG)Dev->TrlBase;
-    PULONG P;
+    volatile UCHAR *U = (volatile UCHAR *)Dev->UcdBase;
+    volatile ULONG *T = (volatile ULONG *)Dev->TrlBase;
+    volatile ULONG *P;
     ULONG Bus, Spin, Ocs, I;
     UCHAR St;
 
@@ -140,7 +140,7 @@ static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR C
     for (I = 0; I < CdbLen && I < 16; I++) U[16 + I] = Cdb[I];
 
     if (DataLen != 0) {
-        P = (PULONG)(U + UCD_OFFSET_PRDT);
+        P = (volatile ULONG *)(U + UCD_OFFSET_PRDT);
         Bus = (ULONG)Dev->BouncePa.QuadPart;
         P[0] = Bus & ~3UL;
         P[1] = (ULONG)(Dev->BouncePa.QuadPart >> 32);
