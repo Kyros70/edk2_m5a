@@ -35,6 +35,7 @@
 STATIC EFI_EVENT  mWatchdogTimerEvent;
 STATIC UINT32     mLastApCtrl  = 0xFFFFFFFF;
 STATIC UINT32     mLastPmCtrl  = 0xFFFFFFFF;
+STATIC BOOLEAN    mQuiet       = FALSE;
 
 STATIC
 UINT16
@@ -74,7 +75,9 @@ SprdDisablePmicWatchdog (
 
   Ctrl = SprdAdiRead (PMIC_WDT_CTRL);
   if (Ctrl != mLastPmCtrl) {
-    DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC CTRL 0x%x MODEN 0x%x\n", Ctrl, SprdAdiRead (PMIC_MODULE_EN)));
+    if (!mQuiet) {
+      DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC CTRL 0x%x MODEN 0x%x\n", Ctrl, SprdAdiRead (PMIC_MODULE_EN)));
+    }
     mLastPmCtrl = Ctrl;
   }
   if ((Ctrl & (PMIC_WDT_RUN | PMIC_WDT_RST | PMIC_WDT_INT_EN)) != 0) {
@@ -84,7 +87,9 @@ SprdDisablePmicWatchdog (
     ModEn = SprdAdiRead (PMIC_MODULE_EN);
     SprdAdiWrite (PMIC_MODULE_EN, (UINT16)(ModEn & ~PMIC_MODULE_WDG_EN));
     mLastPmCtrl = SprdAdiRead (PMIC_WDT_CTRL);
-    DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC disabled, CTRL now 0x%x MODEN 0x%x\n", mLastPmCtrl, SprdAdiRead (PMIC_MODULE_EN)));
+    if (!mQuiet) {
+      DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC disabled, CTRL now 0x%x MODEN 0x%x\n", mLastPmCtrl, SprdAdiRead (PMIC_MODULE_EN)));
+    }
   }
 }
 
@@ -100,14 +105,18 @@ SprdDisableSocWatchdog (
   {
     UINT32  Ap = MmioRead32 (SPRD_WDT_BASE + SPRD_WDT_CTRL);
     if (Ap != mLastApCtrl) {
-      DEBUG ((DEBUG_ERROR, "SPRD-WDT: AP CTRL 0x%x\n", Ap));
+      if (!mQuiet) {
+        DEBUG ((DEBUG_ERROR, "SPRD-WDT: AP CTRL 0x%x\n", Ap));
+      }
     }
     if (Ap & 0xF) {
       MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_LOCK, SPRD_WDT_UNLOCK_KEY);
       MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_CTRL, 0);
       MmioWrite32 (SPRD_WDT_BASE + SPRD_WDT_LOCK, 0);
       Ap = MmioRead32 (SPRD_WDT_BASE + SPRD_WDT_CTRL);
-      DEBUG ((DEBUG_ERROR, "SPRD-WDT: AP disabled, CTRL now 0x%x\n", Ap));
+      if (!mQuiet) {
+        DEBUG ((DEBUG_ERROR, "SPRD-WDT: AP disabled, CTRL now 0x%x\n", Ap));
+      }
     }
     mLastApCtrl = Ap;
   }
@@ -150,6 +159,7 @@ SprdNoWatchdogEntryPoint (
 
   DEBUG ((DEBUG_ERROR, "SPRD-WDT: PMIC RST_STATUS 0x%x (last reset cause)\n", SprdAdiRead (PMIC_RST_STATUS)));
   SprdDisableSocWatchdog ();
+  mQuiet = TRUE;
   gBS->SetWatchdogTimer (0, 0, 0, NULL);
   gBS->SetWatchdogTimer = SprdSetWatchdogTimerNop;
   gBS->Hdr.CRC32        = 0;
