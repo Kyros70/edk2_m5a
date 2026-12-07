@@ -1,283 +1,203 @@
+/*
+ * SprdUfs.c - Unisoc UMS9230 UFS host controller, Storport miniport (ACPI\SPRD8000)
+ *
+ * Miniport structure (Virtual Storport on ACPIBus 0x11 with a Physical Storport
+ * fallback, AddDevice wrapper, SRB handling) follows Seuj09/edk2-sprd
+ * WindowsDrivers/sprdsdhc, verified on hardware by Seuj09.
+ * The controller is NOT reset: UEFI leaves it live, we only re-arm the
+ * transfer request list in our own memory.  Writes are only allowed inside
+ * GPT partitions whose name starts with "win", like the UEFI driver.
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
 #include "SprdUfs.h"
 
-static UINT32 ReadReg(PDEVICE_CONTEXT Ctx, UINT32 Offset)
+static VOID DiagWrite(PCWSTR ValueName, ULONG Value)
 {
-    return READ_REGISTER_ULONG((PULONG)(Ctx->MmioBase + Offset));
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    (VOID)RtlCreateRegistryKey(RTL_REGISTRY_SERVICES, L"SprdUfs\\Diag");
+    (VOID)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"SprdUfs\\Diag", ValueName, REG_DWORD, &Value, sizeof(Value));
 }
 
-static VOID WriteReg(PDEVICE_CONTEXT Ctx, UINT32 Offset, UINT32 Value)
+static VOID SprdZeroMemory(PVOID Ptr, ULONG Len)
 {
-    WRITE_REGISTER_ULONG((PULONG)(Ctx->MmioBase + Offset), Value);
+    PUCHAR P = (PUCHAR)Ptr;
+    while (Len--) *P++ = 0;
 }
 
-static VOID WriteBackInvalidateRange(PVOID Base, SIZE_T Length)
+static ULONG ReadReg(PSPRD_UFS_EXT Dev, ULONG Off)
 {
-    UNREFERENCED_PARAMETER(Base);
-    UNREFERENCED_PARAMETER(Length);
-    KeMemoryBarrier();
+    return READ_REGISTER_ULONG((PULONG)(Dev->Mmio + Off));
 }
 
-static VOID InvalidateRange(PVOID Base, SIZE_T Length)
+static VOID WriteReg(PSPRD_UFS_EXT Dev, ULONG Off, ULONG Val)
 {
-    UNREFERENCED_PARAMETER(Base);
-    UNREFERENCED_PARAMETER(Length);
-    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(Dev->Mmio + Off), Val);
 }
 
-NTSTATUS SprdUfsInitializeController(PDEVICE_CONTEXT Ctx)
+static VOID FreeDma(PSPRD_UFS_EXT Dev)
 {
-    UINT32 Cap, Hcs, Ver;
-    UINTN Spin;
-    PHYSICAL_ADDRESS LowAddr, HighAddr, Boundary;
+    if (Dev->BounceBase) {
+        MmFreeContiguousMemory(Dev->BounceBase);
+        Dev->BounceBase = NULL;
+    }
+    if (Dev->TrlBase) {
+        MmFreeContiguousMemory(Dev->TrlBase);
+        Dev->TrlBase = NULL;
+        Dev->UcdBase = NULL;
+    }
+}
 
-    Cap = ReadReg(Ctx, HC_CAP);
-    Ver = ReadReg(Ctx, HC_VER);
-    Hcs = ReadReg(Ctx, HC_HCS);
-    KdPrint(("[UFS] CAP %08x VER %08x HCE %x HCS %08x\n", Cap, Ver, ReadReg(Ctx, HC_HCE), Hcs));
+static NTSTATUS UfsInit(PSPRD_UFS_EXT Dev)
+{
+    ULONG Hcs;
+    ULONG Spin;
+    PHYSICAL_ADDRESS Low, High, Boundary;
 
-    if ((ReadReg(Ctx, HC_HCE) & 1) == 0 || (Hcs & HCS_DP) == 0 || (Hcs & HCS_UCRDY) == 0) {
-        KdPrint(("[UFS] Controller not live (HCE/DP/UCRDY), not touching it\n"));
+    Hcs = ReadReg(Dev, HC_HCS);
+    DiagWrite(L"HCS", Hcs);
+    DiagWrite(L"HCE", ReadReg(Dev, HC_HCE));
+    if ((ReadReg(Dev, HC_HCE) & 1) == 0 || (Hcs & HCS_DP) == 0 || (Hcs & HCS_UCRDY) == 0) {
         return STATUS_DEVICE_NOT_READY;
     }
 
-    // Allocate TRD (1 page, 128-byte aligned for TRD + UCD)
-    LowAddr.QuadPart = 0;
-    HighAddr.QuadPart = 0xFFFFFFFF;
+    Low.QuadPart = 0;
+    High.QuadPart = 0xFFFFFFFFULL;
     Boundary.QuadPart = 0;
-    Ctx->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, LowAddr, HighAddr, Boundary, MmNonCached);
-    if (Ctx->TrlBase == NULL) {
+    Dev->TrlBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(4096, Low, High, Boundary, MmNonCached);
+    if (Dev->TrlBase == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    SprdZeroMemory(Dev->TrlBase, 4096);
+    Dev->TrlPa = MmGetPhysicalAddress(Dev->TrlBase);
+    Dev->UcdBase = Dev->TrlBase + 1024;
+    Dev->UcdPa.QuadPart = Dev->TrlPa.QuadPart + 1024;
+
+    Dev->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, Low, High, Boundary, MmNonCached);
+    if (Dev->BounceBase == NULL) {
+        FreeDma(Dev);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    RtlZeroMemory(Ctx->TrlBase, 4096);
-    Ctx->TrlPa = MmGetPhysicalAddress(Ctx->TrlBase);
-    Ctx->UcdBase = Ctx->TrlBase + 1024; // 128-byte aligned
-    Ctx->UcdPa.QuadPart = Ctx->TrlPa.QuadPart + 1024;
+    Dev->BouncePa = MmGetPhysicalAddress(Dev->BounceBase);
 
-    // Allocate bounce buffer (256KB, below 4GB)
-    Ctx->BounceBase = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(BOUNCE_BYTES, LowAddr, HighAddr, Boundary, MmNonCached);
-    if (Ctx->BounceBase == NULL) {
-        MmFreeContiguousMemory(Ctx->TrlBase);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    Ctx->BouncePa = MmGetPhysicalAddress(Ctx->BounceBase);
-
-    // Stop the list, point at our TRD, start it
-    WriteReg(Ctx, HC_UTRLRSR, 0);
+    WriteReg(Dev, HC_UTRLRSR, 0);
     for (Spin = 0; Spin < 1000; Spin++) {
-        if (ReadReg(Ctx, HC_UTRLDBR) == 0) {
-            break;
-        }
+        if (ReadReg(Dev, HC_UTRLDBR) == 0) break;
         KeStallExecutionProcessor(100);
     }
-    if (ReadReg(Ctx, HC_UTRLDBR) != 0) {
-        KdPrint(("[UFS] Doorbell stuck, giving up\n"));
-        MmFreeContiguousMemory(Ctx->BounceBase);
-        MmFreeContiguousMemory(Ctx->TrlBase);
+    if (ReadReg(Dev, HC_UTRLDBR) != 0) {
+        FreeDma(Dev);
         return STATUS_IO_DEVICE_ERROR;
     }
 
-    WriteReg(Ctx, HC_UTRLBA, (UINT32)Ctx->TrlPa.QuadPart);
-    WriteReg(Ctx, HC_UTRLBAU, (UINT32)(Ctx->TrlPa.QuadPart >> 32));
-    WriteReg(Ctx, HC_UTRLRSR, 1);
-    KdPrint(("[UFS] List armed, HCS %08x\n", ReadReg(Ctx, HC_HCS)));
-
+    WriteReg(Dev, HC_UTRLBA, (ULONG)Dev->TrlPa.QuadPart);
+    WriteReg(Dev, HC_UTRLBAU, (ULONG)(Dev->TrlPa.QuadPart >> 32));
+    WriteReg(Dev, HC_UTRLRSR, 1);
+    DiagWrite(L"ListArmedHCS", ReadReg(Dev, HC_HCS));
     return STATUS_SUCCESS;
 }
 
-VOID SprdUfsCleanupController(PDEVICE_CONTEXT Ctx)
+/* Dir: 0 none, 1 write, 2 read.  Polled, one command at a time (caller holds IoLock). */
+static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR CdbLen, UCHAR Dir, PVOID Data, ULONG DataLen)
 {
-    if (Ctx->BounceBase) {
-        MmFreeContiguousMemory(Ctx->BounceBase);
-        Ctx->BounceBase = NULL;
-    }
-    if (Ctx->TrlBase) {
-        MmFreeContiguousMemory(Ctx->TrlBase);
-        Ctx->TrlBase = NULL;
-        Ctx->UcdBase = NULL;
-    }
-}
-
-NTSTATUS SprdUfsSendCommand(PDEVICE_CONTEXT Ctx, PUFS_COMMAND Cmd)
-{
-    PUCHAR U = Ctx->UcdBase;
-    PUCHAR Bounce = Ctx->BounceBase;
-    PULONG T = (PULONG)Ctx->TrlBase;
+    PUCHAR U = Dev->UcdBase;
+    PULONG T = (PULONG)Dev->TrlBase;
     PULONG P;
-    ULONG Bus;
-    UINTN Spin;
-    UINT32 Ocs;
-    UCHAR Status;
-    UINT8 Dir = Cmd->Dir;
+    ULONG Bus, Spin, Ocs, I;
+    UCHAR St;
 
-    RtlZeroMemory(U, UCD_OFFSET_PRDT + 16);
+    if (DataLen > BOUNCE_BYTES) return STATUS_INVALID_PARAMETER;
+    SprdZeroMemory(U, UCD_OFFSET_PRDT + 16);
 
-    if (Dir == 1 && Cmd->Data != NULL && Cmd->DataLen != 0) {
-        RtlCopyMemory(Bounce, Cmd->Data, Cmd->DataLen);
+    if (Dir == 1 && Data != NULL && DataLen != 0) {
+        RtlCopyMemory(Dev->BounceBase, Data, DataLen);
     }
 
-    // Command UPIU
     U[0] = UPIU_TRANSACTION_CMD;
     U[1] = (Dir == 2) ? UPIU_FLAG_READ : ((Dir == 1) ? UPIU_FLAG_WRITE : 0);
-    U[2] = Cmd->Lun;
-    U[3] = 0; // Task tag
-    U[12] = (UCHAR)(Cmd->DataLen >> 24);
-    U[13] = (UCHAR)(Cmd->DataLen >> 16);
-    U[14] = (UCHAR)(Cmd->DataLen >> 8);
-    U[15] = (UCHAR)Cmd->DataLen;
-    RtlCopyMemory(U + 16, Cmd->Cdb, Cmd->CdbLen);
+    U[2] = Lun;
+    U[3] = 0;
+    U[12] = (UCHAR)(DataLen >> 24);
+    U[13] = (UCHAR)(DataLen >> 16);
+    U[14] = (UCHAR)(DataLen >> 8);
+    U[15] = (UCHAR)DataLen;
+    for (I = 0; I < CdbLen && I < 16; I++) U[16 + I] = Cdb[I];
 
-    // PRDT (single entry)
-    if (Cmd->DataLen != 0) {
+    if (DataLen != 0) {
         P = (PULONG)(U + UCD_OFFSET_PRDT);
-        Bus = (ULONG)(ULONG_PTR)Ctx->BouncePa.QuadPart;
-        P[0] = Bus & ~3U;
-        P[1] = 0;
+        Bus = (ULONG)Dev->BouncePa.QuadPart;
+        P[0] = Bus & ~3UL;
+        P[1] = (ULONG)(Dev->BouncePa.QuadPart >> 32);
         P[2] = 0;
-        P[3] = Cmd->DataLen - 1;
+        P[3] = DataLen - 1;
     }
 
-    // Transfer Request Descriptor
-    Bus = (ULONG)(ULONG_PTR)Ctx->UcdPa.QuadPart;
-    T[0] = (1U << 28) | ((ULONG)Dir << 25); // Ct=1 (UFS storage), Dd
+    Bus = (ULONG)Dev->UcdPa.QuadPart;
+    T[0] = (1UL << 28) | ((ULONG)Dir << 25);
     T[1] = 0;
-    T[2] = 0x0F; // OCS init
+    T[2] = 0x0F;
     T[3] = 0;
-    T[4] = Bus & ~0x7FU;
-    T[5] = 0;
+    T[4] = Bus & ~0x7FUL;
+    T[5] = (ULONG)(Dev->UcdPa.QuadPart >> 32);
     T[6] = (56 / 4) | ((UCD_OFFSET_RESP / 4) << 16);
-    T[7] = (Cmd->DataLen ? 1U : 0U) | ((UCD_OFFSET_PRDT / 4) << 16);
+    T[7] = (DataLen ? 1UL : 0UL) | ((UCD_OFFSET_PRDT / 4) << 16);
 
-    // Cache maintenance
     KeMemoryBarrier();
-    if (Cmd->DataLen != 0) {
-        KeMemoryBarrier();
-    }
+    WriteReg(Dev, HC_IS, ReadReg(Dev, HC_IS));
+    WriteReg(Dev, HC_UTRLDBR, 1);
 
-    // Ring doorbell
-    WriteReg(Ctx, HC_IS, ReadReg(Ctx, HC_IS)); // Clear interrupts
-    WriteReg(Ctx, HC_UTRLDBR, 1);
-
-    // Wait for completion
     for (Spin = 0; Spin < 50000; Spin++) {
-        if ((ReadReg(Ctx, HC_UTRLDBR) & 1) == 0) {
-            break;
-        }
+        if ((ReadReg(Dev, HC_UTRLDBR) & 1) == 0) break;
         KeStallExecutionProcessor(100);
     }
     if (Spin == 50000) {
-        KdPrint(("[UFS] Timeout lun %d op %02x\n", Cmd->Lun, Cmd->Cdb[0]));
-        WriteReg(Ctx, HC_UTRLCLR, ~1U); // Clear slot 0
+        WriteReg(Dev, HC_UTRLCLR, ~1UL);
         return STATUS_TIMEOUT;
     }
-    WriteReg(Ctx, HC_IS, ReadReg(Ctx, HC_IS)); // Clear interrupts
-
-    // Invalidate cache for result
+    WriteReg(Dev, HC_IS, ReadReg(Dev, HC_IS));
     KeMemoryBarrier();
 
     Ocs = T[2] & 0xFF;
-    if (Ocs != 0) {
-        KdPrint(("[UFS] OCS %x lun %d op %02x\n", Ocs, Cmd->Lun, Cmd->Cdb[0]));
-        return STATUS_IO_DEVICE_ERROR;
+    if (Ocs != 0) return STATUS_IO_DEVICE_ERROR;
+
+    St = U[UCD_OFFSET_RESP + 7];
+    if (St != 0) {
+        return (St == 0x02) ? STATUS_DEVICE_NOT_READY : STATUS_IO_DEVICE_ERROR;
     }
 
-    Status = U[UCD_OFFSET_RESP + 7];
-    if (Status != 0) {
-        UCHAR SenseKey = U[UCD_OFFSET_RESP + 32 + 2 + 2] & 0x0F;
-        UCHAR Asc = U[UCD_OFFSET_RESP + 32 + 2 + 12];
-        UCHAR Ascq = U[UCD_OFFSET_RESP + 32 + 2 + 13];
-        KdPrint(("[UFS] Status %02x Sense %02x/%02x/%02x lun %d op %02x\n", Status, SenseKey, Asc, Ascq, Cmd->Lun, Cmd->Cdb[0]));
-        if (Status == SENSE_KEY_NOT_READY) {
-            return STATUS_DEVICE_NOT_READY;
-        }
-        return STATUS_IO_DEVICE_ERROR;
+    if (DataLen != 0 && Dir == 2) {
+        RtlCopyMemory(Data, Dev->BounceBase, DataLen);
     }
-
-    if (Cmd->DataLen != 0 && Dir == 2) {
-        KeMemoryBarrier();
-        RtlCopyMemory(Cmd->Data, Bounce, Cmd->DataLen);
-    }
-
     return STATUS_SUCCESS;
 }
 
-NTSTATUS SprdUfsScsi(PDEVICE_CONTEXT Ctx, UCHAR Lun, UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, PVOID Data, UINT32 DataLen)
+static NTSTATUS UfsScsi(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR CdbLen, UCHAR Dir, PVOID Data, ULONG DataLen)
 {
-    UFS_COMMAND Cmd;
-    NTSTATUS Status;
-    UINTN Try;
-
+    NTSTATUS Status = STATUS_DEVICE_NOT_READY;
+    ULONG Try;
     for (Try = 0; Try < 6; Try++) {
-        RtlZeroMemory(&Cmd, sizeof(Cmd));
-        Cmd.Lun = Lun;
-        Cmd.Dir = Dir;
-        Cmd.Data = Data;
-        Cmd.DataLen = DataLen;
-        RtlCopyMemory(Cmd.Cdb, Cdb, CdbLen);
-        Cmd.CdbLen = CdbLen;
-        KeInitializeEvent(&Cmd.Event, NotificationEvent, FALSE);
-
-        Status = SprdUfsSendCommand(Ctx, &Cmd);
-        if (Status != STATUS_DEVICE_NOT_READY) {
-            return Status;
-        }
-
-        // Check sense key for illegal request
-        // Note: Sense data would need to be extracted from UCD response
-        // For now, just retry on NOT_READY
-        KeStallExecutionProcessor(20000); // 20ms
+        Status = UfsSendCommand(Dev, Lun, Cdb, CdbLen, Dir, Data, DataLen);
+        if (Status != STATUS_DEVICE_NOT_READY) return Status;
+        KeStallExecutionProcessor(20000);
     }
-    return STATUS_DEVICE_NOT_READY;
+    return Status;
 }
 
-NTSTATUS SprdUfsScsiTestUnitReady(PDEVICE_CONTEXT Ctx, UCHAR Lun)
+static NTSTATUS UfsReadWrite(PSPRD_UFS_EXT Dev, ULONGLONG Lba, ULONG Cnt, PVOID Buf, BOOLEAN IsWrite)
 {
-    UCHAR Cdb[16] = { SCSI_TEST_UNIT_READY };
-    return SprdUfsScsi(Ctx, Lun, Cdb, 6, 0, NULL, 0);
-}
+    UCHAR Cdb[16];
+    UCHAR Dir = IsWrite ? 1 : 2;
+    ULONG Len = Cnt * Dev->BlockSize;
 
-NTSTATUS SprdUfsScsiReadCapacity16(PDEVICE_CONTEXT Ctx, UCHAR Lun, UINT64 *LastLba, UINT32 *BlockSize)
-{
-    UCHAR Cdb[16] = { 0 };
-    UCHAR Data[32];
-    NTSTATUS Status;
-
-    Cdb[0] = SCSI_SERVICE_ACTION_IN;
-    Cdb[1] = SAI_READ_CAPACITY_16;
-    Cdb[13] = 32;
-
-    Status = SprdUfsScsi(Ctx, Lun, Cdb, 16, 2, Data, 32);
-    if (!NT_SUCCESS(Status)) {
-        return Status;
-    }
-
-    *LastLba = ((UINT64)_byteswap_ulong(*(PUINT32)Data) << 32) | _byteswap_ulong(*(PUINT32)(Data + 4));
-    *BlockSize = _byteswap_ulong(*(PUINT32)(Data + 8));
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS SprdUfsScsiReadWrite(PDEVICE_CONTEXT Ctx, UCHAR Lun, UINT64 Lba, UINT32 BlockCount, PVOID Buffer, BOOLEAN IsWrite)
-{
-    UCHAR Cdb[16] = { 0 };
-    UINT8 Dir = IsWrite ? 1 : 2;
-    UINT32 DataLen = BlockCount * Ctx->Luns[Lun].BlockSize;
-    NTSTATUS Status;
-
-    // Try READ/WRITE(10) first
-    if (Lba <= 0xFFFFFFFFULL && BlockCount <= 0xFFFF) {
+    SprdZeroMemory(Cdb, sizeof(Cdb));
+    if (Lba <= 0xFFFFFFFFULL && Cnt <= 0xFFFF) {
         Cdb[0] = IsWrite ? SCSI_WRITE_10 : SCSI_READ_10;
         Cdb[2] = (UCHAR)(Lba >> 24);
         Cdb[3] = (UCHAR)(Lba >> 16);
         Cdb[4] = (UCHAR)(Lba >> 8);
         Cdb[5] = (UCHAR)Lba;
-        Cdb[7] = (UCHAR)(BlockCount >> 8);
-        Cdb[8] = (UCHAR)BlockCount;
-        Status = SprdUfsScsi(Ctx, Lun, Cdb, 10, Dir, Buffer, DataLen);
-        if (NT_SUCCESS(Status)) {
-            return Status;
-        }
+        Cdb[7] = (UCHAR)(Cnt >> 8);
+        Cdb[8] = (UCHAR)Cnt;
+        return UfsScsi(Dev, 0, Cdb, 10, Dir, Buf, Len);
     }
-
-    // Fallback to READ/WRITE(16)
     Cdb[0] = IsWrite ? SCSI_WRITE_16 : SCSI_READ_16;
     Cdb[2] = (UCHAR)(Lba >> 56);
     Cdb[3] = (UCHAR)(Lba >> 48);
@@ -287,106 +207,479 @@ NTSTATUS SprdUfsScsiReadWrite(PDEVICE_CONTEXT Ctx, UCHAR Lun, UINT64 Lba, UINT32
     Cdb[7] = (UCHAR)(Lba >> 16);
     Cdb[8] = (UCHAR)(Lba >> 8);
     Cdb[9] = (UCHAR)Lba;
-    Cdb[10] = (UCHAR)(BlockCount >> 24);
-    Cdb[11] = (UCHAR)(BlockCount >> 16);
-    Cdb[12] = (UCHAR)(BlockCount >> 8);
-    Cdb[13] = (UCHAR)BlockCount;
-    return SprdUfsScsi(Ctx, Lun, Cdb, 16, Dir, Buffer, DataLen);
+    Cdb[10] = (UCHAR)(Cnt >> 24);
+    Cdb[11] = (UCHAR)(Cnt >> 16);
+    Cdb[12] = (UCHAR)(Cnt >> 8);
+    Cdb[13] = (UCHAR)Cnt;
+    return UfsScsi(Dev, 0, Cdb, 16, Dir, Buf, Len);
 }
 
-NTSTATUS SprdUfsScsiSyncCache(PDEVICE_CONTEXT Ctx, UCHAR Lun)
+static NTSTATUS UfsReadCapacity(PSPRD_UFS_EXT Dev)
 {
-    UCHAR Cdb[16] = { SCSI_SYNC_CACHE_10 };
-    return SprdUfsScsi(Ctx, Lun, Cdb, 10, 0, NULL, 0);
+    UCHAR Cdb[16];
+    UCHAR D[32];
+    NTSTATUS Status;
+
+    SprdZeroMemory(Cdb, sizeof(Cdb));
+    Cdb[0] = SCSI_SERVICE_ACTION_IN;
+    Cdb[1] = SAI_READ_CAPACITY_16;
+    Cdb[13] = 32;
+    Status = UfsScsi(Dev, 0, Cdb, 16, 2, D, 32);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    Dev->LastLba = ((ULONGLONG)_byteswap_ulong(*(PULONG)D) << 32) | _byteswap_ulong(*(PULONG)(D + 4));
+    Dev->BlockSize = _byteswap_ulong(*(PULONG)(D + 8));
+    if (Dev->BlockSize == 0 || Dev->BlockSize > 4096) return STATUS_IO_DEVICE_ERROR;
+    return STATUS_SUCCESS;
 }
 
-BOOLEAN SprdUfsRangeAllowed(PUFS_LUN_CONTEXT Lun, UINT64 FirstLba, UINT64 LastLba)
+static BOOLEAN RangeAllowed(PSPRD_UFS_EXT Dev, ULONGLONG First, ULONGLONG Last)
 {
-    UINTN i;
-    for (i = 0; i < Lun->NumAllowed; i++) {
-        if (FirstLba >= Lun->AllowFirst[i] && LastLba <= Lun->AllowLast[i]) {
-            return TRUE;
-        }
+    ULONG I;
+    for (I = 0; I < Dev->NumAllowed; I++) {
+        if (First >= Dev->AllowFirst[I] && Last <= Dev->AllowLast[I]) return TRUE;
     }
     return FALSE;
 }
 
-NTSTATUS SprdUfsLoadGpt(PDEVICE_CONTEXT Ctx, UCHAR Lun)
+static VOID LoadGpt(PSPRD_UFS_EXT Dev)
 {
-    PUFS_LUN_CONTEXT L = &Ctx->Luns[Lun];
-    PUCHAR Header;
-    PUCHAR Entries;
-    UINT64 EntryLba;
-    UINT32 NumEntries, EntrySize;
-    UINTN Bytes, i;
-    NTSTATUS Status;
+    PUCHAR Hdr, Ent;
+    ULONGLONG EntLba;
+    ULONG N, Sz, Bytes, I;
 
-    if (L->GptLoaded) {
-        return STATUS_SUCCESS;
+    Hdr = (PUCHAR)ExAllocatePoolWithTag(NonPagedPoolNx, Dev->BlockSize, SPRD_UFS_POOL_TAG);
+    if (Hdr == NULL) return;
+    if (!NT_SUCCESS(UfsReadWrite(Dev, 1, 1, Hdr, FALSE)) || RtlCompareMemory(Hdr, "EFI PART", 8) != 8) {
+        ExFreePoolWithTag(Hdr, SPRD_UFS_POOL_TAG);
+        return;
     }
-    L->GptLoaded = TRUE;
+    EntLba = *(PULONGLONG)(Hdr + 72);
+    N = *(PULONG)(Hdr + 80);
+    Sz = *(PULONG)(Hdr + 84);
+    ExFreePoolWithTag(Hdr, SPRD_UFS_POOL_TAG);
+    if (Sz < 128 || Sz > 512 || N == 0 || N > 256) return;
 
-    Header = ExAllocatePoolWithTag(NonPagedPoolNx, L->BlockSize, SPRD_UFS_POOL_TAG);
-    if (Header == NULL) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = SprdUfsScsiReadWrite(Ctx, Lun, 1, 1, Header, FALSE);
-    if (!NT_SUCCESS(Status) || RtlCompareMemory(Header, "EFI PART", 8) != 8) {
-        ExFreePoolWithTag(Header, SPRD_UFS_POOL_TAG);
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    EntryLba = *(PUINT64)(Header + 72);
-    NumEntries = *(PUINT32)(Header + 80);
-    EntrySize = *(PUINT32)(Header + 84);
-    ExFreePoolWithTag(Header, SPRD_UFS_POOL_TAG);
-
-    if (EntrySize < 128 || EntrySize > 512 || NumEntries == 0 || NumEntries > 256) {
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    Bytes = ((NumEntries * EntrySize + L->BlockSize - 1) / L->BlockSize) * L->BlockSize;
-    Entries = ExAllocatePoolWithTag(NonPagedPoolNx, Bytes, SPRD_UFS_POOL_TAG);
-    if (Entries == NULL) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = SprdUfsScsiReadWrite(Ctx, Lun, EntryLba, Bytes / L->BlockSize, Entries, FALSE);
-    if (NT_SUCCESS(Status)) {
-        for (i = 0; i < NumEntries && L->NumAllowed < 8; i++) {
-            PUCHAR P = Entries + i * EntrySize;
+    Bytes = ((N * Sz + Dev->BlockSize - 1) / Dev->BlockSize) * Dev->BlockSize;
+    if (Bytes > BOUNCE_BYTES) return;
+    Ent = (PUCHAR)ExAllocatePoolWithTag(NonPagedPoolNx, Bytes, SPRD_UFS_POOL_TAG);
+    if (Ent == NULL) return;
+    if (NT_SUCCESS(UfsReadWrite(Dev, EntLba, Bytes / Dev->BlockSize, Ent, FALSE))) {
+        for (I = 0; I < N && Dev->NumAllowed < MAX_ALLOWED; I++) {
+            PUCHAR P = Ent + I * Sz;
             PWCHAR Name = (PWCHAR)(P + 56);
-
-            if (*(PUINT64)P == 0 && *(PUINT64)(P + 8) == 0) {
-                continue;
-            }
-
-            // Check if partition name starts with "win" (case insensitive)
-            if (Name[0] && (Name[0] | 0x20) == L'w' &&
-                Name[1] && (Name[1] | 0x20) == L'i' &&
-                Name[2] && (Name[2] | 0x20) == L'n') {
-                L->AllowFirst[L->NumAllowed] = *(PUINT64)(P + 32);
-                L->AllowLast[L->NumAllowed] = *(PUINT64)(P + 40);
-                L->NumAllowed++;
-                KdPrint(("[UFS] LUN %d: allowed partition \"%ws\" LBA %llu-%llu\n", Lun, Name, L->AllowFirst[L->NumAllowed-1], L->AllowLast[L->NumAllowed-1]));
+            if (*(PULONGLONG)P == 0 && *(PULONGLONG)(P + 8) == 0) continue;
+            if (Name[0] && (Name[0] | 0x20) == L'w' && Name[1] && (Name[1] | 0x20) == L'i' && Name[2] && (Name[2] | 0x20) == L'n') {
+                Dev->AllowFirst[Dev->NumAllowed] = *(PULONGLONG)(P + 32);
+                Dev->AllowLast[Dev->NumAllowed] = *(PULONGLONG)(P + 40);
+                Dev->NumAllowed++;
             }
         }
     }
-    ExFreePoolWithTag(Entries, SPRD_UFS_POOL_TAG);
+    ExFreePoolWithTag(Ent, SPRD_UFS_POOL_TAG);
+    DiagWrite(L"AllowedParts", Dev->NumAllowed);
+}
+
+static UCHAR HandleInquiry(PSCSI_REQUEST_BLOCK Srb)
+{
+    PUCHAR Cdb = Srb->Cdb;
+    PUCHAR Buf = (PUCHAR)Srb->DataBuffer;
+    ULONG Len = Srb->DataTransferLength;
+
+    if (Buf == NULL || Len == 0) return SRB_STATUS_DATA_OVERRUN;
+    SprdZeroMemory(Buf, Len);
+
+    if ((Cdb[1] & 0x01U) != 0) {
+        UCHAR Page = Cdb[2];
+        if (Page == 0x00U) {
+            UCHAR P00[] = { 0x00, 0x00, 0x00, 0x03, 0x00, 0x80, 0x83 };
+            ULONG Copy = (Len < sizeof(P00)) ? Len : sizeof(P00);
+            StorPortMoveMemory(Buf, P00, Copy);
+            Srb->DataTransferLength = Copy;
+            return SRB_STATUS_SUCCESS;
+        } else if (Page == 0x80U) {
+            CHAR Ser[] = "M5AUFS0000001";
+            UCHAR P80[4 + 13];
+            ULONG Copy;
+            P80[0] = 0x00; P80[1] = 0x80; P80[2] = 0x00; P80[3] = 13;
+            StorPortMoveMemory(&P80[4], Ser, 13);
+            Copy = (Len < sizeof(P80)) ? Len : sizeof(P80);
+            StorPortMoveMemory(Buf, P80, Copy);
+            Srb->DataTransferLength = Copy;
+            return SRB_STATUS_SUCCESS;
+        } else if (Page == 0x83U) {
+            CHAR IdStr[] = "UNISOC  UMS9230-UFS-000";
+            UCHAR P83[4 + 4 + 23];
+            ULONG Copy;
+            P83[0] = 0x00; P83[1] = 0x83; P83[2] = 0x00; P83[3] = 4 + 23;
+            P83[4] = 0x02; P83[5] = 0x01; P83[6] = 0x00; P83[7] = 23;
+            StorPortMoveMemory(&P83[8], IdStr, 23);
+            Copy = (Len < sizeof(P83)) ? Len : sizeof(P83);
+            StorPortMoveMemory(Buf, P83, Copy);
+            Srb->DataTransferLength = Copy;
+            return SRB_STATUS_SUCCESS;
+        }
+        return SRB_STATUS_INVALID_REQUEST;
+    }
+
+    if (Len < 36UL) return SRB_STATUS_DATA_OVERRUN;
+    Buf[0] = 0x00;
+    Buf[1] = 0x00;
+    Buf[2] = 0x06;
+    Buf[3] = 0x02;
+    Buf[4] = 31;
+    StorPortMoveMemory(&Buf[8], "UNISOC  ", 8);
+    StorPortMoveMemory(&Buf[16], "UMS9230 UFS     ", 16);
+    StorPortMoveMemory(&Buf[32], "1.0 ", 4);
+    Srb->DataTransferLength = 36UL;
+    return SRB_STATUS_SUCCESS;
+}
+
+static UCHAR DoTransfer(PSPRD_UFS_EXT Dev, ULONGLONG Lba, ULONG Cnt, PUCHAR Buf, ULONG Len, BOOLEAN IsWrite)
+{
+    if (Cnt == 0) return SRB_STATUS_SUCCESS;
+    if (Buf == NULL || Len < Cnt * Dev->BlockSize) return SRB_STATUS_DATA_OVERRUN;
+    if (Cnt * Dev->BlockSize > BOUNCE_BYTES) return SRB_STATUS_INVALID_REQUEST;
+    if (Lba + Cnt - 1 > Dev->LastLba) return SRB_STATUS_ERROR;
+    if (IsWrite && !RangeAllowed(Dev, Lba, Lba + Cnt - 1)) return SRB_STATUS_ERROR;
+    return NT_SUCCESS(UfsReadWrite(Dev, Lba, Cnt, Buf, IsWrite)) ? SRB_STATUS_SUCCESS : SRB_STATUS_ERROR;
+}
+
+static UCHAR HandleScsiCmd(PSPRD_UFS_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
+{
+    PUCHAR Cdb = Srb->Cdb;
+    PUCHAR Buf = (PUCHAR)Srb->DataBuffer;
+    ULONG Len = Srb->DataTransferLength;
+
+    if (Srb->PathId != 0 || Srb->TargetId != 0 || Srb->Lun != 0) return SRB_STATUS_SELECTION_TIMEOUT;
+
+    switch (Cdb[0]) {
+        case SCSIOP_INQUIRY:
+            return HandleInquiry(Srb);
+
+        case SCSIOP_REPORT_LUNS:
+            if (Buf == NULL || Len < 16UL) return SRB_STATUS_DATA_OVERRUN;
+            SprdZeroMemory(Buf, Len);
+            Buf[3] = 8;
+            Srb->DataTransferLength = 16UL;
+            return SRB_STATUS_SUCCESS;
+
+        case SCSIOP_TEST_UNIT_READY:
+        case SCSIOP_VERIFY:
+        case SCSIOP_VERIFY16:
+        case SCSIOP_START_STOP_UNIT:
+        case SCSIOP_MEDIUM_REMOVAL:
+            return Dev->Ready ? SRB_STATUS_SUCCESS : SRB_STATUS_ERROR;
+
+        case SCSIOP_SYNCHRONIZE_CACHE:
+        case SCSIOP_SYNCHRONIZE_CACHE16: {
+            UCHAR C[16];
+            SprdZeroMemory(C, sizeof(C));
+            C[0] = SCSI_SYNC_CACHE_10;
+            (VOID)UfsScsi(Dev, 0, C, 10, 0, NULL, 0);
+            return SRB_STATUS_SUCCESS;
+        }
+
+        case SCSIOP_READ_CAPACITY: {
+            ULONG Last = (Dev->LastLba > 0xFFFFFFFEULL) ? 0xFFFFFFFFUL : (ULONG)Dev->LastLba;
+            if (Buf == NULL || Len < 8UL) return SRB_STATUS_DATA_OVERRUN;
+            Buf[0] = (UCHAR)(Last >> 24); Buf[1] = (UCHAR)(Last >> 16); Buf[2] = (UCHAR)(Last >> 8); Buf[3] = (UCHAR)Last;
+            Buf[4] = (UCHAR)(Dev->BlockSize >> 24); Buf[5] = (UCHAR)(Dev->BlockSize >> 16);
+            Buf[6] = (UCHAR)(Dev->BlockSize >> 8); Buf[7] = (UCHAR)Dev->BlockSize;
+            Srb->DataTransferLength = 8UL;
+            return SRB_STATUS_SUCCESS;
+        }
+
+        case SCSIOP_READ_CAPACITY16: {
+            ULONGLONG Last = Dev->LastLba;
+            if (Buf == NULL || Len < 12UL) return SRB_STATUS_DATA_OVERRUN;
+            SprdZeroMemory(Buf, Len);
+            Buf[0] = (UCHAR)(Last >> 56); Buf[1] = (UCHAR)(Last >> 48); Buf[2] = (UCHAR)(Last >> 40); Buf[3] = (UCHAR)(Last >> 32);
+            Buf[4] = (UCHAR)(Last >> 24); Buf[5] = (UCHAR)(Last >> 16); Buf[6] = (UCHAR)(Last >> 8); Buf[7] = (UCHAR)Last;
+            Buf[8] = (UCHAR)(Dev->BlockSize >> 24); Buf[9] = (UCHAR)(Dev->BlockSize >> 16);
+            Buf[10] = (UCHAR)(Dev->BlockSize >> 8); Buf[11] = (UCHAR)Dev->BlockSize;
+            Srb->DataTransferLength = (Len < 32UL) ? Len : 32UL;
+            return SRB_STATUS_SUCCESS;
+        }
+
+        case SCSIOP_MODE_SENSE:
+            if (Buf == NULL || Len < 4UL) return SRB_STATUS_DATA_OVERRUN;
+            SprdZeroMemory(Buf, Len);
+            Buf[0] = 3;
+            Srb->DataTransferLength = 4UL;
+            return SRB_STATUS_SUCCESS;
+
+        case SCSIOP_MODE_SENSE10:
+            if (Buf == NULL || Len < 8UL) return SRB_STATUS_DATA_OVERRUN;
+            SprdZeroMemory(Buf, Len);
+            Buf[1] = 6;
+            Srb->DataTransferLength = 8UL;
+            return SRB_STATUS_SUCCESS;
+
+        case SCSIOP_READ:
+        case SCSIOP_WRITE: {
+            ULONGLONG Lba = ((ULONG)Cdb[2] << 24) | ((ULONG)Cdb[3] << 16) | ((ULONG)Cdb[4] << 8) | (ULONG)Cdb[5];
+            ULONG Cnt = ((ULONG)Cdb[7] << 8) | (ULONG)Cdb[8];
+            return DoTransfer(Dev, Lba, Cnt, Buf, Len, Cdb[0] == SCSIOP_WRITE);
+        }
+
+        case SCSIOP_READ16:
+        case SCSIOP_WRITE16: {
+            ULONGLONG Lba = ((ULONGLONG)Cdb[2] << 56) | ((ULONGLONG)Cdb[3] << 48) | ((ULONGLONG)Cdb[4] << 40) | ((ULONGLONG)Cdb[5] << 32) |
+                            ((ULONGLONG)Cdb[6] << 24) | ((ULONGLONG)Cdb[7] << 16) | ((ULONGLONG)Cdb[8] << 8) | (ULONGLONG)Cdb[9];
+            ULONG Cnt = ((ULONG)Cdb[10] << 24) | ((ULONG)Cdb[11] << 16) | ((ULONG)Cdb[12] << 8) | (ULONG)Cdb[13];
+            return DoTransfer(Dev, Lba, Cnt, Buf, Len, Cdb[0] == SCSIOP_WRITE16);
+        }
+
+        default:
+            return SRB_STATUS_INVALID_REQUEST;
+    }
+}
+
+static PDRIVER_ADD_DEVICE gStorPortAddDevice = NULL;
+
+static NTSTATUS SprdAddDeviceWrapper(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Pdo)
+{
+    INTERFACE_TYPE BusType = InterfaceTypeUndefined;
+    ULONG RetLen = 0;
+    NTSTATUS Status;
+
+    if (NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyLegacyBusType, sizeof(BusType), &BusType, &RetLen))) {
+        DiagWrite(L"PdoBusType", (ULONG)BusType);
+    } else {
+        DiagWrite(L"PdoBusType", 0xFFFFFFFFUL);
+    }
+    Status = gStorPortAddDevice(DriverObject, Pdo);
+    DiagWrite(L"AddStatus", (ULONG)Status);
     return Status;
 }
 
-VOID SprdUfsWatchdogTimer(IN WDFTIMER Timer)
+static ULONG SprdFindAdapterCommon(PVOID DeviceExtension, PPORT_CONFIGURATION_INFORMATION ConfigInfo, PBOOLEAN Again, BOOLEAN IsVirtual)
 {
-    PDEVICE_CONTEXT Ctx = GetDeviceContext(WdfTimerGetParentObject(Timer));
-    UCHAR Lun;
+    PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
+    PHYSICAL_ADDRESS Pa;
+    NTSTATUS Status;
 
-    UNREFERENCED_PARAMETER(Timer);
-    // Periodic check: re-verify controller is still alive
-    for (Lun = 0; Lun < MAX_LUN; Lun++) {
-        if (Ctx->Luns[Lun].MediaPresent) {
-            // Could add a TEST UNIT READY here if needed
-        }
+    if (Again != NULL) *Again = FALSE;
+    SprdZeroMemory(Dev, sizeof(*Dev));
+    KeInitializeSpinLock(&Dev->IoLock);
+    DiagWrite(L"Stage", 2);
+    DiagWrite(L"IsVirtual", IsVirtual ? 1UL : 0UL);
+
+    ConfigInfo->VirtualDevice = IsVirtual;
+    ConfigInfo->MaximumTransferLength = BOUNCE_BYTES;
+    ConfigInfo->NumberOfPhysicalBreaks = 64;
+    ConfigInfo->NumberOfBuses = 1;
+    ConfigInfo->MaximumNumberOfTargets = 1;
+    ConfigInfo->MaximumNumberOfLogicalUnits = 1;
+    ConfigInfo->InitiatorBusId[0] = (CCHAR)0xFF;
+    ConfigInfo->ScatterGather = TRUE;
+    ConfigInfo->Master = TRUE;
+    ConfigInfo->CachesData = FALSE;
+    ConfigInfo->Dma32BitAddresses = TRUE;
+    ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
+    ConfigInfo->MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
+    ConfigInfo->SrbType = SRB_TYPE_SCSI_REQUEST_BLOCK;
+    ConfigInfo->WmiDataProvider = FALSE;
+    ConfigInfo->MaxIOsPerLun = 1;
+    ConfigInfo->MaxNumberOfIO = 1;
+
+    Pa.QuadPart = (LONGLONG)UFS_BASE;
+    Dev->Mmio = (PUCHAR)MmMapIoSpaceEx(Pa, UFS_REG_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Dev->Mmio == NULL) {
+        DiagWrite(L"Stage", 30);
+        return SP_RETURN_ERROR;
     }
+    DiagWrite(L"Stage", 3);
+
+    Status = UfsInit(Dev);
+    DiagWrite(L"InitStatus", (ULONG)Status);
+    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
+    DiagWrite(L"Stage", 4);
+
+    Status = UfsScsi(Dev, 0, (UCHAR[16]){ 0 }, 6, 0, NULL, 0);
+    DiagWrite(L"TurStatus", (ULONG)Status);
+    Status = UfsReadCapacity(Dev);
+    DiagWrite(L"CapStatus", (ULONG)Status);
+    if (!NT_SUCCESS(Status)) return SP_RETURN_ERROR;
+    DiagWrite(L"BlockSize", Dev->BlockSize);
+    DiagWrite(L"LastLbaLo", (ULONG)Dev->LastLba);
+    DiagWrite(L"LastLbaHi", (ULONG)(Dev->LastLba >> 32));
+
+    Dev->Ready = TRUE;
+    LoadGpt(Dev);
+    DiagWrite(L"FoundRet", 1);
+    return SP_RETURN_FOUND;
+}
+
+static ULONG SprdHwFindAdapterVirt(PVOID DeviceExtension, PVOID HwContext, PVOID BusInformation, PVOID LowerDevice, PCHAR ArgumentString, PPORT_CONFIGURATION_INFORMATION ConfigInfo, PBOOLEAN Again)
+{
+    UNREFERENCED_PARAMETER(HwContext);
+    UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(LowerDevice);
+    UNREFERENCED_PARAMETER(ArgumentString);
+    return SprdFindAdapterCommon(DeviceExtension, ConfigInfo, Again, TRUE);
+}
+
+static ULONG SprdHwFindAdapterPhys(PVOID DeviceExtension, PVOID HwContext, PVOID BusInformation, PCHAR ArgumentString, PPORT_CONFIGURATION_INFORMATION ConfigInfo, PBOOLEAN Again)
+{
+    UNREFERENCED_PARAMETER(HwContext);
+    UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(ArgumentString);
+    return SprdFindAdapterCommon(DeviceExtension, ConfigInfo, Again, FALSE);
+}
+
+static BOOLEAN SprdHwInterrupt(PVOID DeviceExtension)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+    return FALSE;
+}
+
+static BOOLEAN SprdHwInitialize(PVOID DeviceExtension)
+{
+    PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
+    DiagWrite(L"Stage", 9);
+    return Dev->Ready;
+}
+
+static BOOLEAN SprdHwStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb)
+{
+    PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
+    UCHAR SrbStatus;
+    KIRQL OldIrql;
+
+    KeAcquireSpinLock(&Dev->IoLock, &OldIrql);
+    switch (Srb->Function) {
+        case SRB_FUNCTION_EXECUTE_SCSI:
+            SrbStatus = HandleScsiCmd(Dev, Srb);
+            break;
+        case SRB_FUNCTION_FLUSH:
+        case SRB_FUNCTION_SHUTDOWN:
+        case SRB_FUNCTION_PNP:
+        case SRB_FUNCTION_POWER:
+        case SRB_FUNCTION_RESET_BUS:
+        case SRB_FUNCTION_RESET_DEVICE:
+        case SRB_FUNCTION_RESET_LOGICAL_UNIT:
+        case SRB_FUNCTION_WMI:
+            SrbStatus = SRB_STATUS_SUCCESS;
+            break;
+        default:
+            SrbStatus = SRB_STATUS_INVALID_REQUEST;
+            break;
+    }
+    KeReleaseSpinLock(&Dev->IoLock, OldIrql);
+
+    Srb->SrbStatus = SrbStatus;
+    StorPortNotification(RequestComplete, Dev, Srb);
+    return TRUE;
+}
+
+static BOOLEAN SprdHwResetBus(PVOID DeviceExtension, ULONG PathId)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+    UNREFERENCED_PARAMETER(PathId);
+    return TRUE;
+}
+
+static VOID SprdHwFreeAdapterResources(PVOID DeviceExtension)
+{
+    PSPRD_UFS_EXT Dev = (PSPRD_UFS_EXT)DeviceExtension;
+    FreeDma(Dev);
+    if (Dev->Mmio != NULL) {
+        MmUnmapIoSpace(Dev->Mmio, UFS_REG_SIZE);
+        Dev->Mmio = NULL;
+    }
+}
+
+static VOID SprdHwProcessServiceRequest(PVOID DeviceExtension, PVOID Irp)
+{
+    PIRP pIrp = (PIRP)Irp;
+    pIrp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    pIrp->IoStatus.Information = 0;
+    StorPortCompleteServiceIrp(DeviceExtension, Irp);
+}
+
+static VOID SprdHwCompleteServiceIrp(PVOID DeviceExtension)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+}
+
+static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(PVOID DeviceExtension, SCSI_ADAPTER_CONTROL_TYPE ControlType, PVOID Parameters)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+
+    switch (ControlType) {
+        case ScsiQuerySupportedControlTypes: {
+            PSCSI_SUPPORTED_CONTROL_TYPE_LIST List = (PSCSI_SUPPORTED_CONTROL_TYPE_LIST)Parameters;
+            if (List->MaxControlType > ScsiQuerySupportedControlTypes) List->SupportedTypeList[ScsiQuerySupportedControlTypes] = TRUE;
+            if (List->MaxControlType > ScsiStopAdapter) List->SupportedTypeList[ScsiStopAdapter] = TRUE;
+            if (List->MaxControlType > ScsiRestartAdapter) List->SupportedTypeList[ScsiRestartAdapter] = TRUE;
+            return ScsiAdapterControlSuccess;
+        }
+        case ScsiStopAdapter:
+        case ScsiRestartAdapter:
+            return ScsiAdapterControlSuccess;
+        default:
+            return ScsiAdapterControlUnsuccessful;
+    }
+}
+
+ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
+{
+    VIRTUAL_HW_INITIALIZATION_DATA VirtInit;
+    HW_INITIALIZATION_DATA PhysInit;
+    ULONG Status;
+    PDRIVER_OBJECT DrvObj = (PDRIVER_OBJECT)DriverObject;
+
+    DiagWrite(L"Stage", 1);
+
+    SprdZeroMemory(&VirtInit, sizeof(VirtInit));
+    VirtInit.HwInitializationDataSize = (ULONG)sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
+    VirtInit.AdapterInterfaceType = (INTERFACE_TYPE)0x11;
+    VirtInit.HwInitialize = SprdHwInitialize;
+    VirtInit.HwStartIo = SprdHwStartIo;
+    VirtInit.HwFindAdapter = SprdHwFindAdapterVirt;
+    VirtInit.HwResetBus = SprdHwResetBus;
+    VirtInit.HwAdapterControl = SprdHwAdapterControl;
+    VirtInit.HwFreeAdapterResources = SprdHwFreeAdapterResources;
+    VirtInit.HwProcessServiceRequest = SprdHwProcessServiceRequest;
+    VirtInit.HwCompleteServiceIrp = SprdHwCompleteServiceIrp;
+    VirtInit.DeviceExtensionSize = sizeof(SPRD_UFS_EXT);
+    VirtInit.NumberOfAccessRanges = 0;
+    VirtInit.MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    VirtInit.TaggedQueuing = TRUE;
+    VirtInit.AutoRequestSense = TRUE;
+    VirtInit.MultipleRequestPerLu = TRUE;
+    VirtInit.ReceiveEvent = FALSE;
+
+    Status = StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&VirtInit, NULL);
+    DiagWrite(L"VirtAcpiStatus", Status);
+
+    if (Status != 0) {
+        SprdZeroMemory(&PhysInit, sizeof(PhysInit));
+        PhysInit.HwInitializationDataSize = (ULONG)sizeof(HW_INITIALIZATION_DATA);
+        PhysInit.AdapterInterfaceType = (INTERFACE_TYPE)0x11;
+        PhysInit.HwInitialize = SprdHwInitialize;
+        PhysInit.HwStartIo = SprdHwStartIo;
+        PhysInit.HwInterrupt = SprdHwInterrupt;
+        PhysInit.HwFindAdapter = SprdHwFindAdapterPhys;
+        PhysInit.HwResetBus = SprdHwResetBus;
+        PhysInit.HwAdapterControl = SprdHwAdapterControl;
+        PhysInit.DeviceExtensionSize = sizeof(SPRD_UFS_EXT);
+        PhysInit.NumberOfAccessRanges = 1;
+        PhysInit.MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+        PhysInit.TaggedQueuing = TRUE;
+        PhysInit.AutoRequestSense = TRUE;
+        PhysInit.MultipleRequestPerLu = TRUE;
+        PhysInit.NeedPhysicalAddresses = FALSE;
+        Status = StorPortInitialize(DriverObject, RegistryPath, &PhysInit, NULL);
+        DiagWrite(L"PhysAcpiStatus", Status);
+    }
+
+    if (Status == 0 && DrvObj->DriverExtension->AddDevice != NULL) {
+        gStorPortAddDevice = DrvObj->DriverExtension->AddDevice;
+        DrvObj->DriverExtension->AddDevice = SprdAddDeviceWrapper;
+    }
+    return Status;
 }

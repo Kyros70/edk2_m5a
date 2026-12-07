@@ -74,10 +74,13 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
         {
             Name (_HID, "SPRD8000")
             Name (_UID, 0)
+            Name (_CCA, Zero)
             Method (_STA, 0, NotSerialized) { Return (0x0F) }
+            Method (_RMV, 0, NotSerialized) { Return (Zero) }
             Name (_CRS, ResourceTemplate ()
             {
                 Memory32Fixed (ReadWrite, 0x20200000, 0x1000)
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 179 }
             })
         }
     }
