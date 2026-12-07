@@ -126,7 +126,7 @@ PYEOF
 findlib() {
   local f
   f="$(find "$@" -type f -iname "$LIBNAME" 2>/dev/null | head -n1 || true)"
-  [ -n "$f" ] || { echo "library $LIBNAME not found"; exit 1; }
+  [ -n "$f" ] || { echo "library $LIBNAME not found" >&2; exit 1; }
   echo "$f"
 }
 
@@ -135,7 +135,7 @@ ENTRY=FxDriverEntry
 if [ -f "$DRV_DIR/WDM" ]; then
   ENTRY=DriverEntry
   echo "mode: WDM (hid minidriver)"
-  for LIBNAME in ntoskrnl.lib hal.lib hid.lib BufferOverflowFastFailK.lib; do
+  for LIBNAME in ntoskrnl.lib hal.lib hidclass.lib BufferOverflowFastFailK.lib; do
     LIBS+=("$(LIBNAME=$LIBNAME findlib "$KMLIB")")
   done
 else
