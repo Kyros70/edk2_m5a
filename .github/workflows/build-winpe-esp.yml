@@ -189,7 +189,7 @@ jobs:
 
           launch = os.environ.get("LAUNCH_SETUP") == "true"
           p = "shl/winpeshl.ini"
-          lines = ["%SYSTEMROOT%\\System32\\cmd.exe, /c X:\\drivers\\diag.cmd"]
+          lines = ["%SYSTEMROOT%\\System32\\cmd.exe, /c X:\\drivers\\diag.cmd", "%SYSTEMROOT%\\System32\\cmd.exe"]
           if os.path.exists(p):
               raw = open(p, "rb").read()
               enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
