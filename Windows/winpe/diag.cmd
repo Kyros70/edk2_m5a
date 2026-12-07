@@ -2,40 +2,20 @@
 setlocal enabledelayedexpansion
 title DRIVER DIAG
 cls
-echo [1/6] DRVLOAD
-for %%f in (X:\drivers\*.inf) do (
-  echo %%~nxf
-  drvload.exe %%f
-  echo rc=!errorlevel!
-)
+echo [1/4] SERVICES
+sc query ChiponeTouch | findstr /i "SERVICE_NAME STATE"
+sc query SprdUfs | findstr /i "SERVICE_NAME STATE"
 ping -n 13 127.0.0.1 >nul
 cls
-echo [2/6] PNPUTIL add-driver
-for %%f in (X:\drivers\*.inf) do (
-  echo %%~nxf
-  pnputil /add-driver %%f /install
-)
-ping -n 13 127.0.0.1 >nul
-cls
-echo [3/6] DISM /image:X:\ forceunsigned
-for %%f in (X:\drivers\*.inf) do (
-  echo %%~nxf
-  dism /image:X:\ /add-driver /driver:%%f /forceunsigned
-)
-pnputil /scan-devices
-ping -n 13 127.0.0.1 >nul
-cls
-echo [4/6] BCD + SETUPAPI errors
-bcdedit /enum {current} | findstr /i "testsign nointegrity"
-findstr /i /c:"!!!" X:\Windows\INF\setupapi.dev.log
+echo [2/4] DEVICES SPRD / HID
+pnputil /enum-devices /connected | findstr /i "SPRD HID Instance Status Driver"
 ping -n 21 127.0.0.1 >nul
 cls
-echo [5/6] DRIVERS + PROBLEM DEVICES
-driverquery | findstr /i "Chipone Sprd"
+echo [3/4] PROBLEM DEVICES
 pnputil /enum-devices /problem
 ping -n 13 127.0.0.1 >nul
 cls
-echo [6/6] TOUCH COUNTERS: touch the screen
+echo [4/4] TOUCH COUNTERS: touch the screen
 for /l %%i in (1,1,12) do (
   ping -n 6 127.0.0.1 >nul
   echo --- %%i

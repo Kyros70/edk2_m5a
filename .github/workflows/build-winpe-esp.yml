@@ -15,6 +15,9 @@ on:
       esp_mb:
         description: ESP image size in MiB (must fit the winesp partition)
         default: "1000"
+      ufs:
+        description: Also register the SprdUfs driver (experimental, can hang boot)
+        default: "false"
       numproc:
         description: BCD numproc for the WinPE loader (0 = leave unset)
         default: "1"
@@ -171,7 +174,14 @@ jobs:
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir drv --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
             gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > drv/diag.cmd
             sed -i '/^PnpLockdown/d' drv/*.inf
+            gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/inject_drivers.py -H 'Accept: application/vnd.github.raw' > inject_drivers.py
             ls -la drv
+            wimlib-imagex extract boot_small.wim 1 /Windows/System32/config/SYSTEM --dest-dir=hive2
+            SPECS="ChiponeTouch,ACPI\\SPRD9916,{745a17a0-74d3-11d0-b6fe-00a0c90f57da},HIDClass,3"
+            if [ "${{ inputs.ufs }}" = "true" ] && [ -f drv/SprdUfs.sys ]; then
+              SPECS="$SPECS SprdUfs,ACPI\\SPRD8000,{4d36e97b-e325-11ce-bfc1-08002be10318},SCSIAdapter,3"
+            fi
+            python3 inject_drivers.py hive2/SYSTEM $SPECS
             wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
             python3 - <<'PYEOF'
           import glob
@@ -200,7 +210,16 @@ jobs:
           open(p, "wb").write(txt.replace("\n", "\r\n").encode(enc))
           print(open(p, "rb").read().decode(enc, "ignore"))
           PYEOF
-            printf 'add drv /drivers\nadd shl/winpeshl.ini /Windows/System32/winpeshl.ini\n' | wimlib-imagex update boot_small.wim 1
+            {
+              echo "add drv /drivers"
+              echo "add shl/winpeshl.ini /Windows/System32/winpeshl.ini"
+              echo "add hive2/SYSTEM /Windows/System32/config/SYSTEM"
+              echo "add drv/ChiponeTouch.sys /Windows/System32/drivers/ChiponeTouch.sys"
+              if [ "${{ inputs.ufs }}" = "true" ] && [ -f drv/SprdUfs.sys ]; then
+                echo "add drv/SprdUfs.sys /Windows/System32/drivers/SprdUfs.sys"
+              fi
+            } > wimcmds.txt
+            wimlib-imagex update boot_small.wim 1 < wimcmds.txt
             wimlib-imagex info boot_small.wim 1 --boot
           fi
 
