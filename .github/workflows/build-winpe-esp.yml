@@ -179,7 +179,7 @@ jobs:
             sed -i '/^PnpLockdown/d' drv/*.inf
           fi
           mkdir -p diag
-          gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > diag/diag.cmd
+          gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/diag-lite.cmd -H 'Accept: application/vnd.github.raw' | sed 's/$/\r/' > diag/diag.cmd
           wimlib-imagex extract boot_small.wim 1 /Windows/System32/winpeshl.ini --dest-dir=shl || true
           python3 - <<'PYEOF'
           import os
