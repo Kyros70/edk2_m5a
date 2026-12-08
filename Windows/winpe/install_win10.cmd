@@ -10,7 +10,7 @@ for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
   if exist %%d:\EFI\Boot\bootaa64.efi set ESPDRV=%%d:
 )
 if not defined WINDRV (
-  echo ERROR: install.swm not found on any volume. Copy install*.swm to the windows partition.
+  echo ERROR: install.swm not found on any volume. Copy install*.swm to the winos partition.
   goto fail
 )
 if not defined ESPDRV (

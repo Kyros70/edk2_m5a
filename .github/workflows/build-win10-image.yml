@@ -272,4 +272,4 @@ jobs:
           if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
           $ErrorActionPreference = "Stop"
           $files = (Get-ChildItem C:\out\* | ForEach-Object { $_.FullName })
-          gh release create $tag @files --title "Windows 10 ARM64 pre-injected image (M5A)" --notes "install*.swm plus install_win10.cmd. Copy all of them to the NTFS windows partition, boot the WinPE (wim_index 1) image and it installs itself. Method from Seuj09/edk2-sprd."
+          gh release create $tag @files --title "Windows 10 ARM64 pre-injected image (M5A)" --notes "install*.swm plus install_win10.cmd. Copy all of them to the NTFS winos partition, boot the WinPE (wim_index 1) image and it installs itself. Method from Seuj09/edk2-sprd."
