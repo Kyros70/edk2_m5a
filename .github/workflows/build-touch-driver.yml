@@ -27,6 +27,11 @@ jobs:
         run: |
           bash Windows/ci-build.sh Windows/SprdUfs SprdUfs
 
+      - name: Build sprdbatt.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdBatt sprdbatt
+
       - name: Collect
         run: |
           mkdir -p out
@@ -34,6 +39,10 @@ jobs:
           if [ -f Windows/SprdUfs/build/SprdUfs.sys ]; then
             cp Windows/SprdUfs/build/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
           fi
+          if [ -f Windows/SprdBatt/build/sprdbatt.sys ]; then
+            cp Windows/SprdBatt/build/sprdbatt.sys Windows/SprdBatt/sprdbatt.inf out/
+          fi
+          cp Windows/install_sprdbatt.cmd out/
           ls -l out
 
       - name: Release
