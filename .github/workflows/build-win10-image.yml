@@ -1,0 +1,275 @@
+name: Build Windows 10 ARM64 install image (M5A)
+
+# Pre-injected Windows 10 ARM64 install image + hands-free WinPE installer script.
+# Approach and large parts of the steps are from Seuj09/edk2-sprd (.github/workflows/win11-arm64-image.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      search:
+        description: UUP dump search string
+        default: "19045 arm64"
+      uuid:
+        description: UUP dump build id (empty = newest arm64 match of search)
+        default: ""
+      lang:
+        description: Language
+        default: "en-us"
+      numproc:
+        description: BCD numproc for the installed Windows (1 = safe, 6 = the six A55 cores)
+        default: "1"
+      release_tag:
+        description: Release tag for the split image
+        default: "win10-arm64-m5a"
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - name: Free disk space on runner
+        shell: pwsh
+        run: |
+          $toRemove = @("C:\Android", "C:\Program Files (x86)\Android", "C:\SeleniumWebDrivers", "C:\Strawberry", "C:\tools\ghc*", "C:\ProgramData\chocolatey\lib\ghc*")
+          foreach ($p in $toRemove) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          Get-PSDrive C | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+
+      - name: Fetch built drivers from the latest touch-driver release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --limit 50 --json tagName -q '.[].tagName' | Where-Object { $_ -like 'touch-driver-*' }
+          $tag = $tags | Sort-Object { [int]($_ -replace '\D', '') } | Select-Object -Last 1
+          if (-not $tag) { throw "no touch-driver-* release found; run Build Windows drivers (ARM64) first" }
+          Write-Host "drivers release: $tag"
+          New-Item -ItemType Directory -Force -Path C:\drv_in | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir C:\drv_in --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
+          Get-ChildItem C:\drv_in | Format-Table Name, Length
+          foreach ($f in Get-ChildItem C:\drv_in -Filter *.inf) {
+            (Get-Content $f.FullName) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | Set-Content $f.FullName -Encoding ASCII
+          }
+
+      - name: Catalog and test-sign drivers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk | Out-Null
+          curl.exe -fsSL -o C:\wdk\wdkx64.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/$ver/microsoft.windows.wdk.x64.$ver.nupkg"
+          Expand-Archive -Path C:\wdk\wdkx64.zip -DestinationPath C:\wdk\x64 -Force
+          $inf2cat = Get-ChildItem "C:\wdk\x64" -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          foreach ($name in @("ChiponeTouch", "SprdUfs")) {
+            if (-not ((Test-Path "C:\drv_in\$name.inf") -and (Test-Path "C:\drv_in\$name.sys"))) { throw "missing $name in the drivers release" }
+            $dir = "C:\drv_out\$name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Copy-Item "C:\drv_in\$name.inf", "C:\drv_in\$name.sys" $dir -Force
+            & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
+            if ($LASTEXITCODE -ne 0) { Write-Host "Inf2Cat warning (non-fatal with /ForceUnsigned): $LASTEXITCODE" }
+            Get-ChildItem "$dir\*.sys", "$dir\*.cat" | ForEach-Object {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.FullName)" }
+            }
+            Get-ChildItem $dir
+          }
+          Remove-Item C:\wdk -Recurse -Force
+
+      - name: Pick UUP build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $uuid = "${{ inputs.uuid }}"
+          if ([string]::IsNullOrWhiteSpace($uuid)) {
+            $q = ("${{ inputs.search }}" -replace ' ', '+')
+            $r = Invoke-RestMethod "https://api.uupdump.net/listid.php?search=$q&sortByDate=1"
+            $r.response.builds | Select-Object -First 15 | ForEach-Object { Write-Host "$($_.uuid) $($_.arch) $($_.title)" }
+            $b = $r.response.builds | Where-Object { $_.arch -eq 'arm64' } | Select-Object -First 1
+            if (-not $b) { throw "no arm64 build found for search" }
+            $uuid = $b.uuid
+            Write-Host "picked: $($b.title)"
+          }
+          "UUP_ID=$uuid" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Download and convert Windows 10 ARM64 via UUP dump
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path C:\uup | Out-Null
+          $zipUrl = "https://uupdump.net/get.php?id=$($env:UUP_ID)&pack=${{ inputs.lang }}&edition=professional&autodl=2"
+          curl.exe -fsSL -o C:\uup\uup.zip $zipUrl
+          Expand-Archive -Path C:\uup\uup.zip -DestinationPath C:\uup -Force
+          Remove-Item C:\uup\uup.zip -Force
+
+          $cfg = Get-Content -Raw C:\uup\ConvertConfig.ini
+          $cfg = $cfg -replace '(?m)^AutoStart\s*=.*$',  'AutoStart    =1'
+          $cfg = $cfg -replace '(?m)^AddUpdates\s*=.*$', 'AddUpdates   =0'
+          $cfg = $cfg -replace '(?m)^SkipISO\s*=.*$',    'SkipISO      =1'
+          $cfg = $cfg -replace '(?m)^SkipWinRE\s*=.*$',  'SkipWinRE    =1'
+          $cfg = $cfg -replace '(?m)^SkipApps\s*=.*$',   'SkipApps     =1'
+          $cfg = $cfg -replace '(?m)^AutoExit\s*=.*$',   'AutoExit     =1'
+          $cfg = $cfg -replace '(?m)^wim2esd\s*=.*$',    'wim2esd      =0'
+          Set-Content -Path C:\uup\ConvertConfig.ini -Value $cfg -Encoding ASCII
+
+          $cmd = Get-Content -Raw C:\uup\uup_download_windows.cmd
+          $cmd = $cmd -replace '(?mi)^\s*pause\b.*$', 'rem pause'
+          Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
+
+          Push-Location C:\uup
+          & .\files\get_aria2.ps1
+          if ($LASTEXITCODE -ne 0) { throw "get_aria2.ps1 failed" }
+          Set-Content -Path C:\uup\files\get_aria2.ps1 -Value "exit 0" -Encoding ASCII
+          cmd.exe /c "uup_download_windows.cmd 49127c4b-02dc-482e-ac4f-ec4d659b7547"
+          Pop-Location
+
+          $wim = Get-ChildItem C:\uup -Recurse -Filter "install.wim" | Select-Object -First 1
+          if (-not $wim) { throw "install.wim not found after UUP conversion" }
+          Write-Host "install.wim: $($wim.FullName) ($([math]::Round($wim.Length/1GB,2)) GB)"
+          "INSTALL_WIM=$($wim.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if (Test-Path C:\uup\UUPs) { Remove-Item C:\uup\UUPs -Recurse -Force }
+          Get-PSDrive C | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+
+      - name: Inject drivers, registry tweaks and unattend.xml
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wim = $env:INSTALL_WIM
+          $mnt = "C:\w10_mnt"
+          New-Item -ItemType Directory -Force -Path $mnt | Out-Null
+          dism /Get-WimInfo /WimFile:"$wim"
+          dism /Mount-Image /ImageFile:"$wim" /Index:1 /MountDir:"$mnt"
+          if ($LASTEXITCODE -ne 0) { throw "dism Mount-Image failed" }
+
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\SprdUfs\SprdUfs.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver SprdUfs failed" }
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\ChiponeTouch\ChiponeTouch.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver ChiponeTouch failed" }
+
+          reg load HKLM\W10_SYS "$mnt\Windows\System32\config\SYSTEM"
+          if ($LASTEXITCODE -ne 0) { throw "reg load SYSTEM failed" }
+          reg add "HKLM\W10_SYS\ControlSet001\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 1 /f
+          reg add "HKLM\W10_SYS\ControlSet001\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f
+          reg add "HKLM\W10_SYS\ControlSet001\Control\CrashControl" /v DisplayParameters /t REG_DWORD /d 1 /f
+          reg add "HKLM\W10_SYS\ControlSet001\Control\BitLocker" /v PreventDeviceEncryption /t REG_DWORD /d 1 /f
+          reg unload HKLM\W10_SYS
+          if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
+
+          reg load HKLM\W10_SW "$mnt\Windows\System32\config\SOFTWARE"
+          if ($LASTEXITCODE -ne 0) { throw "reg load SOFTWARE failed" }
+          reg add "HKLM\W10_SW\Microsoft\TabletTip\1.7" /v EnableDesktopModeAutoInvoke /t REG_DWORD /d 1 /f
+          reg add "HKLM\W10_SW\Microsoft\TabletTip\1.7" /v TipbandDesiredVisibility /t REG_DWORD /d 1 /f
+          reg add "HKLM\W10_SW\Policies\Microsoft\Windows\WindowsUpdate" /v ExcludeWUDriversInQualityUpdate /t REG_DWORD /d 1 /f
+          reg add "HKLM\W10_SW\Microsoft\Windows\CurrentVersion\DriverSearching" /v SearchOrderConfig /t REG_DWORD /d 0 /f
+          reg unload HKLM\W10_SW
+          if ($LASTEXITCODE -ne 0) { throw "reg unload SOFTWARE failed" }
+
+          $panther = "$mnt\Windows\Panther"
+          New-Item -ItemType Directory -Force -Path $panther | Out-Null
+          $unattend = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+            <settings pass="specialize">
+              <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <ComputerName>M5A-WIN10</ComputerName>
+                <TimeZone>UTC</TimeZone>
+              </component>
+            </settings>
+            <settings pass="oobeSystem">
+              <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <InputLocale>en-US</InputLocale>
+                <SystemLocale>en-US</SystemLocale>
+                <UILanguage>en-US</UILanguage>
+                <UserLocale>en-US</UserLocale>
+              </component>
+              <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <OOBE>
+                  <HideEULAPage>true</HideEULAPage>
+                  <HideLocalAccountScreen>true</HideLocalAccountScreen>
+                  <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+                  <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+                  <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+                  <ProtectYourPC>3</ProtectYourPC>
+                </OOBE>
+                <UserAccounts>
+                  <LocalAccounts>
+                    <LocalAccount wcm:action="add">
+                      <Name>M5A</Name>
+                      <DisplayName>M5A</DisplayName>
+                      <Group>Administrators</Group>
+                      <Password>
+                        <Value></Value>
+                        <PlainText>true</PlainText>
+                      </Password>
+                    </LocalAccount>
+                  </LocalAccounts>
+                </UserAccounts>
+                <AutoLogon>
+                  <Enabled>true</Enabled>
+                  <LogonCount>1</LogonCount>
+                  <Username>M5A</Username>
+                  <Password>
+                    <Value></Value>
+                    <PlainText>true</PlainText>
+                  </Password>
+                </AutoLogon>
+                <FirstLogonCommands>
+                  <SynchronousCommand wcm:action="add">
+                    <Order>1</Order>
+                    <CommandLine>reg add HKCU\Software\Microsoft\TabletTip\1.7 /v EnableDesktopModeAutoInvoke /t REG_DWORD /d 1 /f</CommandLine>
+                    <Description>Enable Touch Keyboard Auto-Invoke</Description>
+                  </SynchronousCommand>
+                  <SynchronousCommand wcm:action="add">
+                    <Order>2</Order>
+                    <CommandLine>reg add HKCU\Software\Microsoft\TabletTip\1.7 /v TipbandDesiredVisibility /t REG_DWORD /d 1 /f</CommandLine>
+                    <Description>Show Touch Keyboard Taskbar Button</Description>
+                  </SynchronousCommand>
+                </FirstLogonCommands>
+              </component>
+            </settings>
+          </unattend>
+          '@
+          Set-Content -Path "$panther\unattend.xml" -Value $unattend -Encoding UTF8
+
+          dism /Unmount-Image /MountDir:"$mnt" /Commit
+          if ($LASTEXITCODE -ne 0) { throw "dism Unmount-Image failed" }
+
+      - name: Optimize, split into SWM files and stage installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path C:\out | Out-Null
+          dism /Export-Image /SourceImageFile:"$env:INSTALL_WIM" /SourceIndex:1 /DestinationImageFile:"C:\out\install_opt.wim" /Compress:max
+          if ($LASTEXITCODE -ne 0) { throw "dism Export-Image failed" }
+          Remove-Item "$env:INSTALL_WIM" -Force
+          dism /Split-Image /ImageFile:"C:\out\install_opt.wim" /SWMFile:"C:\out\install.swm" /FileSize:1400
+          if ($LASTEXITCODE -ne 0) { throw "dism Split-Image failed" }
+          Remove-Item "C:\out\install_opt.wim" -Force
+          $np = "${{ inputs.numproc }}"
+          if ([string]::IsNullOrWhiteSpace($np)) { $np = "1" }
+          (Get-Content -Raw Windows\winpe\install_win10.cmd) -replace '@NUMPROC@', $np | Set-Content -Path C:\out\install_win10.cmd -Encoding ASCII
+          Get-ChildItem C:\out | Format-Table Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Publish split image and installer to a release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ inputs.release_tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "win10-arm64-m5a" }
+          $ErrorActionPreference = "Continue"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
+          $ErrorActionPreference = "Stop"
+          $files = (Get-ChildItem C:\out\* | ForEach-Object { $_.FullName })
+          gh release create $tag @files --title "Windows 10 ARM64 pre-injected image (M5A)" --notes "install*.swm plus install_win10.cmd. Copy all of them to the NTFS windows partition, boot the WinPE (wim_index 1) image and it installs itself. Method from Seuj09/edk2-sprd."
