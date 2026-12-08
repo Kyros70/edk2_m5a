@@ -322,7 +322,7 @@ jobs:
       - name: Build ESP image
         run: |
           truncate -s "${{ inputs.esp_mb }}M" winesp.img
-          mkfs.vfat -F 32 -n WINESP winesp.img
+          mkfs.vfat -F 32 -S 4096 -n WINESP winesp.img
           mmd -i winesp.img ::/sources
           mcopy -s -i winesp.img stage/iso/efi ::/
           [ -d stage/iso/boot ] && mcopy -s -i winesp.img stage/iso/boot ::/
