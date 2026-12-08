@@ -1,0 +1,78 @@
+name: Recompress Windows 10 install release (solid LZMS .esd)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Release that holds install*.swm and install_win10.cmd
+        default: win10-arm64-m5a
+      new_tag:
+        description: Tag of the new release
+        default: win10-arm64-m5a-esd
+      level:
+        description: LZMS compression level (50 default, higher is smaller and slower)
+        default: "100"
+
+permissions:
+  contents: write
+
+jobs:
+  solid:
+    runs-on: namespace-profile-edk
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the original release
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wimtools
+          wimlib-imagex --version
+          mkdir src out
+          gh release download "${{ inputs.source_tag }}" --repo "$GITHUB_REPOSITORY" --dir src
+          ls -l src
+          df -h .
+
+      - name: Export as one solid LZMS image
+        run: |
+          cd src
+          wimlib-imagex info install.swm
+          wimlib-imagex export install.swm all ../out/install.esd --ref="install*.swm" \
+            --solid --solid-compress=LZMS:${{ inputs.level }} --solid-chunk-size=64M \
+            || wimlib-imagex export install.swm all ../out/install.esd --ref="install*.swm" --solid
+          ls -l ../out
+          echo "original swm total:"; cat install*.swm | wc -c
+          echo "solid esd:"; stat -c%s ../out/install.esd
+
+      - name: Verify
+        run: |
+          cd out
+          wimlib-imagex verify install.esd
+          wimlib-imagex info install.esd | head -30
+          sha256sum install.esd > SHA256SUMS
+
+      - name: Installer script for install.esd
+        run: |
+          python3 - <<'PY'
+          s = open('src/install_win10.cmd', newline='').read()
+          def rep(a, b):
+              global s
+              assert a in s, a
+              s = s.replace(a, b)
+          rep('if exist %%d:\\install.swm set WINDRV=%%d:', 'if exist %%d:\\install.esd set WINDRV=%%d:')
+          rep('ERROR: install.swm not found on any volume. Copy install*.swm to the winos partition.',
+              'ERROR: install.esd not found on any volume. Copy install.esd to the winos partition.')
+          rep('/ImageFile:%WINDRV%\\install.swm /SWMFile:%WINDRV%\\install*.swm /Index:1', '/ImageFile:%WINDRV%\\install.esd /Index:1')
+          rep('del /q %WINDRV%\\install*.swm', 'del /q %WINDRV%\\install.esd')
+          open('out/install_win10.cmd', 'w', newline='').write(s)
+          PY
+          cat out/install_win10.cmd
+
+      - name: Publish
+        run: |
+          cat > notes.md <<'NOTES'
+          Windows 10 ARM64 install image as ONE solid LZMS file (install.esd) plus the matching install_win10.cmd. Copy both to the root of the winos partition. The installer applies install.esd with DISM. If DISM in the WinPE refuses the .esd, use the install*.swm release instead.
+          NOTES
+          gh release delete "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" \
+            --title "Windows 10 ARM64 install image (solid esd)" --notes-file notes.md out/*
