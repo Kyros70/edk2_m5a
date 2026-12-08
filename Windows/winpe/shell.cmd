@@ -3,9 +3,13 @@ wpeinit
 (
 echo select volume S
 echo remove letter=S noerr
+echo select volume W
+echo remove letter=W noerr
 echo select disk 0
 echo select partition 70
 echo assign letter=S noerr
+echo select partition 71
+echo assign letter=W noerr
 ) > X:\assign.txt
 diskpart /s X:\assign.txt >nul
 if exist S:\run.cmd call S:\run.cmd
