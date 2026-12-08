@@ -49,13 +49,14 @@ bcdedit /store %BCD% /set {bootmgr} nointegritychecks on
 bcdedit /store %BCD% /set {bootmgr} displaybootmenu no
 bcdedit /store %BCD% /set {bootmgr} timeout 3
 del /q %WINDRV%\install*.swm
-ren %WINDRV%\install_win10.cmd install_win10.done
-echo.
-echo ===== INSTALL COMPLETE, rebooting into Windows =====
-set /a N=15*20000
-for /l %%i in (1,1,%N%) do rem
-wpeutil reboot
-exit /b 0
+(
+  ren %WINDRV%\install_win10.cmd install_win10.done
+  echo.
+  echo ===== INSTALL COMPLETE, rebooting into Windows =====
+  for /l %%i in (1,1,300000) do rem
+  wpeutil reboot
+  exit /b 0
+)
 
 :fail
 echo.
