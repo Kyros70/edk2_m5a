@@ -154,6 +154,58 @@ VOID KernelErrataPatcherApplyPsciMemoryProtectionPatches(
   }
 }
 
+VOID KernelErrataPatcherApplyPsciLowStubLimitPatches(
+    EFI_PHYSICAL_ADDRESS Base, UINTN Size, BOOLEAN IsInFirmwareContext)
+{
+  // Unisoc UMS9230 EL3 firmware (SML plat_validate_ns_entrypoint) only accepts
+  // PSCI CPU_ON physical entrypoints in 0x80000000..0xFEFFFFFF (and high alias
+  // 0x880000000..0xFFFFFFFFF), returning PSCI_E_INVALID_ADDRESS (-9) for
+  // 0xFF000000..0x87FFFFFFF (causing Windows 0xA0 INTERNAL_POWER_ERROR 0xBEEF/0x8003).
+  //
+  // In HalpAllocateLowStub (ntoskrnl.exe), Windows allocates the 1-page
+  // secondary-CPU startup stub via MmAllocateContiguousNodeMemory with:
+  //   MOVZ X0, #0x1000           (00 00 82 D2)  NumberOfBytes = 4096
+  //   MOVZ X1, #0x0              (01 00 80 D2)  LowestAcceptableAddress = 0
+  //   ORR  X2, XZR, #0x7FFF...   (E2 BB 40 B2)  HighestAcceptableAddress = 128TB
+  //   MOVZ X3, #0x0              (03 00 80 D2)  BoundaryAddressMultiple = 0
+  //
+  // Replace that single 4-byte X2 load with:
+  //   MOVZ X2, #0xFEFF, LSL #16  (E2 DF BF D2)  HighestAcceptableAddress = 0xFEFF0000
+  // so Windows allocates HalpLowStub inside 0x80000000..0xFEFEFFFF while
+  // keeping all 4 GiB / 8 GiB of system RAM available to the OS.
+  UINT8                LowStubLimitInsn[] = {0xE2, 0xDF, 0xBF, 0xD2};
+  EFI_PHYSICAL_ADDRESS PatternMatch       = FindPattern(
+      Base, Size, "00 00 82 D2 01 00 80 D2 E2 BB 40 B2 03 00 80 D2");
+
+  if (PatternMatch == 0) {
+    // Fallback for Windows builds using 48-bit (0xFFFFFFFFFFFF) or -1 limit
+    PatternMatch = FindPattern(
+        Base, Size, "00 00 82 D2 01 00 80 D2 E2 BF 40 B2 03 00 80 D2");
+  }
+  if (PatternMatch == 0) {
+    PatternMatch = FindPattern(
+        Base, Size, "00 00 82 D2 01 00 80 D2 02 00 80 92 03 00 80 D2");
+  }
+
+  if (PatternMatch != 0) {
+    EFI_PHYSICAL_ADDRESS PatchAddr =
+        PatternMatch + ARM64_TOTAL_INSTRUCTION_LENGTH(2);
+
+    if (IsInFirmwareContext) {
+      FirmwarePrint(
+          L"HalpAllocateLowStub limit -> (phys) 0x%p\n", PatchAddr);
+    }
+    else {
+      ContextPrint(
+          L"HalpAllocateLowStub limit -> (virt) 0x%p\n", PatchAddr);
+    }
+
+    CopyMemory(
+        PatchAddr, (EFI_PHYSICAL_ADDRESS)LowStubLimitInsn,
+        sizeof(LowStubLimitInsn));
+  }
+}
+
 EFI_STATUS
 EFIAPI
 KernelErrataPatcherExitBootServices(
@@ -262,6 +314,8 @@ KernelErrataPatcherExitBootServices(
         kernelBase, kernelSize, FALSE);
     KernelErrataPatcherApplyPsciMemoryProtectionPatches(
         kernelBase, kernelSize, FALSE);
+    KernelErrataPatcherApplyPsciLowStubLimitPatches(
+        kernelBase, kernelSize, FALSE);
   }
 
 exitToFirmware:
@@ -284,4 +338,4 @@ KernelErrataPatcherEntryPoint(
   gBS->ExitBootServices = ExitBootServicesWrapper;
 
   return EFI_SUCCESS;
-}
+}
