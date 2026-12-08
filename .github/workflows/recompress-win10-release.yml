@@ -1,0 +1,71 @@
+name: Recompress Windows 10 install release (xz -9e)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Release that holds install*.swm and install_win10.cmd
+        default: win10-arm64-m5a
+      new_tag:
+        description: Tag of the new xz release
+        default: win10-arm64-m5a-xz
+
+permissions:
+  contents: write
+
+jobs:
+  recompress:
+    runs-on: namespace-profile-edk
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the original release
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils
+          mkdir src out
+          gh release download "${{ inputs.source_tag }}" --repo "$GITHUB_REPOSITORY" --dir src
+          ls -l src
+
+      - name: xz -9e
+        run: |
+          cd src
+          for f in install*.swm; do
+            echo "compressing $f"
+            xz -9e -T4 -k -v "$f"
+          done
+          ls -l
+
+      - name: xz -t and compare with the originals
+        run: |
+          cd src
+          for z in install*.swm.xz; do
+            echo "test $z"
+            xz -t -v "$z"
+            o="${z%.xz}"
+            a=$(xz -dc "$z" | sha256sum | cut -d' ' -f1)
+            b=$(sha256sum "$o" | cut -d' ' -f1)
+            if [ "$a" != "$b" ]; then
+              echo "::error::$z does not decompress to $o"
+              exit 1
+            fi
+            echo "$a  $o" >> ../out/SHA256SUMS
+          done
+          echo "--- sizes (original -> xz)"
+          for z in install*.swm.xz; do
+            o="${z%.xz}"
+            echo "$o $(stat -c%s "$o") -> $(stat -c%s "$z")"
+          done
+
+      - name: Publish new release
+        run: |
+          cp src/install*.swm.xz src/install_win10.cmd out/
+          cat > notes.md <<'NOTES'
+          Same content as the original Windows 10 ARM64 install release, but the install*.swm files are compressed with xz -9e (smaller download).
+
+          On the phone (Termux): pkg install xz-utils, then for each file: xz -d install.swm.xz (and install2.swm.xz, install3.swm.xz). Copy install*.swm and install_win10.cmd to the root of the winos partition. SHA256SUMS lists the hashes of the decompressed files.
+          NOTES
+          gh release delete "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" \
+            --title "Windows 10 ARM64 install files (xz)" --notes-file notes.md out/*
