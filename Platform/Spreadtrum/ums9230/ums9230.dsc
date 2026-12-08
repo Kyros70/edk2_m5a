@@ -66,6 +66,8 @@
   gSprdTokenSpaceGuid.PcdMipiFrameBufferPixelBpp|32
 
 [LibraryClasses.common]
+  # Reset / power off through the SC2730 PMIC (PSCI SYSTEM_RESET/OFF are not implemented by the Unisoc firmware)
+  ResetSystemLib|Silicon/Spreadtrum/ums9230/Library/SprdPmicResetSystemLib/SprdPmicResetSystemLib.inf
   # Ported from SurfaceDuoPkg
   AslUpdateLib|Silicon/Spreadtrum/SprdPkg/Library/DxeAslUpdateLib/DxeAslUpdateLib.inf
 
