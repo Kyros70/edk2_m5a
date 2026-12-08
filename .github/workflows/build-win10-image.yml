@@ -117,6 +117,20 @@ jobs:
           $cmd = $cmd -replace '(?mi)^\s*pause\b.*$', 'rem pause'
           Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
 
+          function Get-FileHash {
+            param([string]$Path, [string]$Algorithm = "SHA256")
+            $sha = [System.Security.Cryptography.HashAlgorithm]::Create($Algorithm)
+            $stream = [System.IO.File]::OpenRead($Path)
+            try {
+              $bytes = $sha.ComputeHash($stream)
+              $hex = ([System.BitConverter]::ToString($bytes) -replace '-', '')
+              [PSCustomObject]@{ Hash = $hex }
+            } finally {
+              $stream.Dispose()
+              $sha.Dispose()
+            }
+          }
+
           Push-Location C:\uup
           cmd.exe /c "uup_download_windows.cmd"
           if ($LASTEXITCODE -ne 0) { throw "uup_download_windows.cmd failed" }
