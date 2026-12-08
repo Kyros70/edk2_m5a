@@ -68,11 +68,36 @@ jobs:
           PY
           cat out/install_win10.cmd
 
-      - name: Publish
+      - name: Upload install.esd to gofile (GitHub assets are limited to 2 GiB)
         run: |
-          cat > notes.md <<'NOTES'
-          Windows 10 ARM64 install image as ONE solid LZMS file (install.esd) plus the matching install_win10.cmd. Copy both to the root of the winos partition. The installer applies install.esd with DISM. If DISM in the WinPE refuses the .esd, use the install*.swm release instead.
+          cd out
+          getlink() { python3 -c 'import sys,json; print(json.load(sys.stdin)["data"].get("downloadPage",""))' 2>/dev/null || true; }
+          resp=$(curl -sS --retry 3 -F "file=@install.esd" https://upload.gofile.io/uploadfile || true)
+          echo "$resp"
+          link=$(echo "$resp" | getlink)
+          if [ -z "$link" ]; then
+            server=$(curl -sS https://api.gofile.io/servers | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["servers"][0]["name"])')
+            echo "fallback server: $server"
+            resp=$(curl -sS --retry 3 -F "file=@install.esd" "https://$server.gofile.io/contents/uploadfile" || true)
+            echo "$resp"
+            link=$(echo "$resp" | getlink)
+          fi
+          if [ -z "$link" ]; then
+            echo "::error::gofile upload failed"
+            exit 1
+          fi
+          echo "GOFILE_LINK=$link" >> "$GITHUB_ENV"
+          echo "gofile page: $link" >> "$GITHUB_STEP_SUMMARY"
+          echo "== $link =="
+
+      - name: Publish the small files
+        run: |
+          rm out/install.esd
+          cat > notes.md <<NOTES
+          install.esd (solid LZMS Windows 10 ARM64 image) is on gofile: $GOFILE_LINK
+
+          Download it from the gofile page, then copy install.esd and install_win10.cmd (this release) to the root of the winos partition. SHA256SUMS has the hash of install.esd. If DISM in the WinPE refuses the .esd, use the install*.swm release instead.
           NOTES
           gh release delete "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
           gh release create "${{ inputs.new_tag }}" --repo "$GITHUB_REPOSITORY" \
-            --title "Windows 10 ARM64 install image (solid esd)" --notes-file notes.md out/*
+            --title "Windows 10 ARM64 install image (solid esd, gofile)" --notes-file notes.md out/*
