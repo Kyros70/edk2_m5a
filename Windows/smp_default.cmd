@@ -1,5 +1,5 @@
 @echo off
-title M5A: make the SMP entry the permanent default
+title M5A: 8-core default, no boot menu, Fast Startup off
 net session >nul 2>&1
 if errorlevel 1 (
   echo Run this as administrator.
@@ -13,8 +13,12 @@ bcdedit /deletevalue {bootmgr} bootsequence >nul 2>&1
 bcdedit /set {default} numproc %N%
 bcdedit /set {bootmgr} displaybootmenu no
 bcdedit /set {bootmgr} timeout 0
+echo Turning Fast Startup and hibernate off so shutdown is a real shutdown.
+powercfg /h off
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f
 echo.
 bcdedit /enum {default}
 echo.
-echo Done. Reboot. To go back to one core run: %~nx0 1
+echo Done. Shut down once (cable unplugged) and tell what happens.
+echo To go back to one core run: %~nx0 1
 pause
