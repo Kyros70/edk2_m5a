@@ -103,6 +103,25 @@ jobs:
           Expand-Archive -Path C:\uup\uup.zip -DestinationPath C:\uup -Force
           Remove-Item C:\uup\uup.zip -Force
 
+          $hashShim = @'
+          if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {
+            function Get-FileHash {
+              param([string]$Path, [string]$Algorithm = "SHA256")
+              $sha = [System.Security.Cryptography.HashAlgorithm]::Create($Algorithm)
+              $stream = [System.IO.File]::OpenRead($Path)
+              try {
+                $hex = ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '')
+                [PSCustomObject]@{ Hash = $hex }
+              } finally {
+                $stream.Dispose()
+                $sha.Dispose()
+              }
+            }
+          }
+          '@
+          $ariaScript = Get-Content -Raw C:\uup\files\get_aria2.ps1
+          Set-Content -Path C:\uup\files\get_aria2.ps1 -Value ($hashShim + "`r`n" + $ariaScript) -Encoding UTF8
+
           $cfg = Get-Content -Raw C:\uup\ConvertConfig.ini
           $cfg = $cfg -replace '(?m)^AutoStart\s*=.*$',  'AutoStart    =1'
           $cfg = $cfg -replace '(?m)^AddUpdates\s*=.*$', 'AddUpdates   =0'
@@ -116,20 +135,6 @@ jobs:
           $cmd = Get-Content -Raw C:\uup\uup_download_windows.cmd
           $cmd = $cmd -replace '(?mi)^\s*pause\b.*$', 'rem pause'
           Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
-
-          function Get-FileHash {
-            param([string]$Path, [string]$Algorithm = "SHA256")
-            $sha = [System.Security.Cryptography.HashAlgorithm]::Create($Algorithm)
-            $stream = [System.IO.File]::OpenRead($Path)
-            try {
-              $bytes = $sha.ComputeHash($stream)
-              $hex = ([System.BitConverter]::ToString($bytes) -replace '-', '')
-              [PSCustomObject]@{ Hash = $hex }
-            } finally {
-              $stream.Dispose()
-              $sha.Dispose()
-            }
-          }
 
           Push-Location C:\uup
           cmd.exe /c "uup_download_windows.cmd"
