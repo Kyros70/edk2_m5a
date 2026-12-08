@@ -33,7 +33,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 0000000010040000
 [0008]                          ARM MPIDR : 0000000000000000
 [0001]                   Efficiency Class : 00
@@ -44,7 +44,7 @@
 [0001]                      Subtable Type : 0B
 [0001]                             Length : 50
 [0002]                           Reserved : 0000
-[0004]               CPU Interface Number : 00000001
+[0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000001
 [0004]              Flags (decoded below) : 00000001
                         Processor Enabled : 1
@@ -56,7 +56,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 0000000010060000
 [0008]                          ARM MPIDR : 0000000000000100
 [0001]                   Efficiency Class : 00
@@ -67,7 +67,7 @@
 [0001]                      Subtable Type : 0B
 [0001]                             Length : 50
 [0002]                           Reserved : 0000
-[0004]               CPU Interface Number : 00000002
+[0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000002
 [0004]              Flags (decoded below) : 00000001
                         Processor Enabled : 1
@@ -79,7 +79,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 0000000010080000
 [0008]                          ARM MPIDR : 0000000000000200
 [0001]                   Efficiency Class : 00
@@ -90,7 +90,7 @@
 [0001]                      Subtable Type : 0B
 [0001]                             Length : 50
 [0002]                           Reserved : 0000
-[0004]               CPU Interface Number : 00000003
+[0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000003
 [0004]              Flags (decoded below) : 00000001
                         Processor Enabled : 1
@@ -102,7 +102,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 00000000100A0000
 [0008]                          ARM MPIDR : 0000000000000300
 [0001]                   Efficiency Class : 00
@@ -113,7 +113,7 @@
 [0001]                      Subtable Type : 0B
 [0001]                             Length : 50
 [0002]                           Reserved : 0000
-[0004]               CPU Interface Number : 00000004
+[0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000004
 [0004]              Flags (decoded below) : 00000001
                         Processor Enabled : 1
@@ -125,7 +125,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 00000000100C0000
 [0008]                          ARM MPIDR : 0000000000000400
 [0001]                   Efficiency Class : 00
@@ -136,7 +136,7 @@
 [0001]                      Subtable Type : 0B
 [0001]                             Length : 50
 [0002]                           Reserved : 0000
-[0004]               CPU Interface Number : 00000005
+[0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000005
 [0004]              Flags (decoded below) : 00000001
                         Processor Enabled : 1
@@ -148,7 +148,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000019
+[0004]              Virtual GIC Interrupt : 00000000
 [0008]         Redistributor Base Address : 00000000100E0000
 [0008]                          ARM MPIDR : 0000000000000500
 [0001]                   Efficiency Class : 00
