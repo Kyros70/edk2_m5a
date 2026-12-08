@@ -89,17 +89,8 @@ jobs:
       - name: Pick UUP build
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $uuid = "${{ inputs.uuid }}"
-          if ([string]::IsNullOrWhiteSpace($uuid)) {
-            $q = ("${{ inputs.search }}" -replace ' ', '+')
-            $r = Invoke-RestMethod "https://api.uupdump.net/listid.php?search=$q&sortByDate=1"
-            $r.response.builds | Select-Object -First 15 | ForEach-Object { Write-Host "$($_.uuid) $($_.arch) $($_.title)" }
-            $b = $r.response.builds | Where-Object { $_.arch -eq 'arm64' } | Select-Object -First 1
-            if (-not $b) { throw "no arm64 build found for search" }
-            $uuid = $b.uuid
-            Write-Host "picked: $($b.title)"
-          }
+          $uuid = "${{ inputs.uuid }}".Trim()
+          if (-not $uuid) { $uuid = "14a71780-0e53-4d34-a7a0-7a5b9eba8d63" }
           "UUP_ID=$uuid" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Download and convert Windows 10 ARM64 via UUP dump
@@ -127,10 +118,8 @@ jobs:
           Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
 
           Push-Location C:\uup
-          & .\files\get_aria2.ps1
-          if ($LASTEXITCODE -ne 0) { throw "get_aria2.ps1 failed" }
-          Set-Content -Path C:\uup\files\get_aria2.ps1 -Value "exit 0" -Encoding ASCII
-          cmd.exe /c "uup_download_windows.cmd 49127c4b-02dc-482e-ac4f-ec4d659b7547"
+          cmd.exe /c "uup_download_windows.cmd"
+          if ($LASTEXITCODE -ne 0) { throw "uup_download_windows.cmd failed" }
           Pop-Location
 
           $wim = Get-ChildItem C:\uup -Recurse -Filter "install.wim" | Select-Object -First 1
@@ -139,7 +128,7 @@ jobs:
           "INSTALL_WIM=$($wim.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           if (Test-Path C:\uup\UUPs) { Remove-Item C:\uup\UUPs -Recurse -Force }
           Get-PSDrive C | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
-
+      
       - name: Inject drivers, registry tweaks and unattend.xml
         shell: pwsh
         run: |
