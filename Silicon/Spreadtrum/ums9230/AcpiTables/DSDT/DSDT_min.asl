@@ -66,5 +66,11 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 179 }
             })
         }
+        Device (PMI0)
+        {
+            Name (_HID, "SPRD2730")
+            Name (_UID, 0)
+            Method (_STA, 0, NotSerialized) { Return (0x0F) }
+        }
     }
 }
