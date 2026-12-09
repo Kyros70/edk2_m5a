@@ -734,6 +734,24 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
 #endif
 
   PlatformSetup();
+
+  //
+  // Go straight to the Boot Manager Menu (no countdown); the user picks
+  // what to boot. Re-enter the menu if it is left without booting anything.
+  //
+  {
+    EFI_BOOT_MANAGER_LOAD_OPTION MenuOption;
+
+    if (!EFI_ERROR(EfiBootManagerGetBootManagerMenu(&MenuOption))) {
+      for (;;) {
+        EfiBootManagerBoot(&MenuOption);
+        if (EFI_ERROR(MenuOption.Status)) {
+          break;
+        }
+      }
+      EfiBootManagerFreeLoadOption(&MenuOption);
+    }
+  }
 }
 
 /**
