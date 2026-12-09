@@ -7,6 +7,8 @@
  */
 
 #include<Library/UefiBootManagerLib.h>
+#include<Library/UefiRuntimeServicesTableLib.h>
+#include<Guid/GlobalVariable.h>
 #include"logger.h"
 #include"boot.h"
 #include"confd.h"
@@ -22,6 +24,18 @@ int run_boot_uefi_option(boot_config*boot){
 	if(opt>0xFFFF)ERET(EINVAL);
 	for(i=0;i<cnt;i++){
 		if(bo[i].OptionNumber!=opt)continue;
+		{
+			/* boot on a clean state: BootNext + skip-Simple-Init flag, then cold reset */
+			EFI_GUID skip={0x5b3e6f21,0x7a4c,0x4d2e,{0x9a,0x1b,0x3c,0x58,0x6e,0x02,0xd7,0xf4}};
+			UINT16 next=(UINT16)opt;
+			UINT8 one=1;
+			UINT32 at=EFI_VARIABLE_NON_VOLATILE|EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
+			if(!EFI_ERROR(gRT->SetVariable(L"BootNext",&gEfiGlobalVariableGuid,at,sizeof(next),&next))&&
+				!EFI_ERROR(gRT->SetVariable(L"SimpleInitSkip",&skip,at,sizeof(one),&one))){
+				tlog_notice("rebooting to start option %04x on a clean state",(unsigned)opt);
+				gRT->ResetSystem(EfiResetCold,EFI_SUCCESS,0,NULL);
+			}
+		}
 		EfiBootManagerBoot(&bo[i]);
 		return 0;
 	}

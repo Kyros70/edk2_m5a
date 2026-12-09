@@ -728,6 +728,20 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
     EFI_INPUT_KEY                SiKey;
     UINTN                        SiIdx;
     BOOLEAN                      SiDiag;
+    BOOLEAN                      SiSkip = FALSE;
+    EFI_GUID                     SiSkipGuid = { 0x5b3e6f21, 0x7a4c, 0x4d2e, { 0x9a, 0x1b, 0x3c, 0x58, 0x6e, 0x02, 0xd7, 0xf4 } };
+    UINT8                        SiSkipVal;
+    UINTN                        SiSkipSize = sizeof (SiSkipVal);
+
+    //
+    // Simple Init sets BootNext + this one-shot flag and resets before booting an
+    // UEFI option (Windows), so bootmgr starts on a clean memory map instead of one
+    // fragmented by Simple Init / UiApp ("BlMmInitialize failed 0xc000009a").
+    //
+    if (!EFI_ERROR (gRT->GetVariable (L"SimpleInitSkip", &SiSkipGuid, NULL, &SiSkipSize, &SiSkipVal))) {
+      gRT->SetVariable (L"SimpleInitSkip", &SiSkipGuid, 0, 0, NULL);
+      SiSkip = TRUE;
+    }
 
     SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
     PlatformPromoteBootOption (SiNum);
@@ -793,7 +807,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       gBS->Stall (8000000);
     }
 
-    if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
+    if (!SiSkip && !EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
       EfiBootManagerBoot (&SiOpt);
       if (EFI_ERROR (SiOpt.Status)) {
         Print (L"\nSimple Init failed to start: %r\n", SiOpt.Status);
