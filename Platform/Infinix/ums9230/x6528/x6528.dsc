@@ -15,7 +15,7 @@
 !include Platform/Spreadtrum/ums9230/ums9230.dsc
 
 [BuildOptions.common]
-  GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT
+  GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT -DLOW_RAM
 
 [PcdsFixedAtBuild.common]
   # RELEASE by default filters everything except DEBUG_ERROR. Keep all levels

@@ -9,6 +9,7 @@ on:
 env:
   CLANG38_BIN: /usr/bin/
   CROSS_COMPILE: llvm-
+  LOW_RAM: "TRUE"
 
 jobs:
   build:
