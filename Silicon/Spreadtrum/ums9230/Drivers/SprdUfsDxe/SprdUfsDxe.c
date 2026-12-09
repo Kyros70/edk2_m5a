@@ -6,7 +6,7 @@
   It does NOT reset or re-initialise the host controller or the link.
   It attaches to the controller exactly as the previous boot stage left it
   (HCE=1, link up), programs its own UTP transfer request list, and issues
-  SCSI READ commands. Writes are only allowed inside GPT partitions whose name starts with "win".
+  SCSI READ commands. Writes are only allowed inside GPT partitions whose name starts with "win" and the "misc" partition.
   no query/attribute/flag write is ever sent, so nothing on the UFS can be
   modified from UEFI.
 
@@ -391,7 +391,10 @@ UfsLoadGpt (
       if (ReadUnaligned64 ((CONST UINT64 *)P) == 0 && ReadUnaligned64 ((CONST UINT64 *)(P + 8)) == 0) {
         continue;
       }
-      if (((N[0] | 0x20) == L'w') && ((N[1] | 0x20) == L'i') && ((N[2] | 0x20) == L'n')) {
+      // writable: partitions named win*, and "misc" (A/B slot switch from Simple Init)
+      if ((((N[0] | 0x20) == L'w') && ((N[1] | 0x20) == L'i') && ((N[2] | 0x20) == L'n')) ||
+          (((N[0] | 0x20) == L'm') && ((N[1] | 0x20) == L'i') && ((N[2] | 0x20) == L's') &&
+           ((N[3] | 0x20) == L'c') && (N[4] == 0))) {
         L->AllowFirst[L->NumAllowed] = ReadUnaligned64 ((CONST UINT64 *)(P + 32));
         L->AllowLast[L->NumAllowed]  = ReadUnaligned64 ((CONST UINT64 *)(P + 40));
         L->NumAllowed++;
