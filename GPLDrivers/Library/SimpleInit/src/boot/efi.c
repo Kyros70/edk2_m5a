@@ -81,54 +81,18 @@ static image_locator*locators[]={
 };
 
 // Windows bootmgr fails (BlMmInitialize 0xc000009a) when started while Simple Init
-// is still alive. UEFI variables do not survive the PMIC reset on this platform, so
-// BootNext cannot carry the request: keep it in Simple Init's saved config instead
-// (boot.resume = full device path text), cold reset, and boot_resume_efi() starts the
-// image first thing after the reset, before the GUI is brought up.
+// is still alive. Windows is the default boot entry, so a plain cold reset boots it
+// from a clean state (variables do not survive the reset here, so no BootNext).
 static bool windows_via_reboot(EFI_DEVICE_PATH_PROTOCOL*dp,const char*img){
-	static char full[PATH_MAX];
-	CHAR16*t;
+	(void)dp;
 	if(!AsciiStrStr(img,"bootmgfw")&&!AsciiStrStr(img,"BOOTMGFW"))return false;
-	if(!(t=ConvertDevicePathToText(dp,FALSE,FALSE)))return false;
-	ZeroMem(full,sizeof(full));
-	UnicodeStrToAsciiStrS(t,full,sizeof(full));
-	FreePool(t);
-	if(confd_set_string("boot.resume",full)!=0)return false;
-	confd_set_save("boot.resume",true);
-	if(confd_save_file(NULL)!=0){
-		confd_delete("boot.resume");
-		return false;
-	}
-	tlog_info("booting Windows after a cold reset: %s",full);
+	tlog_info("booting Windows through a cold reset (default boot entry)");
+	confd_save_file(NULL);
 	gRT->ResetSystem(EfiResetCold,EFI_SUCCESS,0,NULL);
 	return true;
 }
 
-void boot_resume_efi(void){
-	CHAR16*w;
-	UINTN l,sz=0;
-	EFI_HANDLE ih=NULL;
-	EFI_DEVICE_PATH_PROTOCOL*dp;
-	char*p=confd_get_string("boot.resume",NULL);
-	if(!p)return;
-	if(!*p){free(p);return;}
-	confd_delete("boot.resume");
-	confd_save_file(NULL);
-	tlog_notice("resume boot after reset: %s",p);
-	l=AsciiStrLen(p)+1;
-	if((w=AllocateZeroPool(l*sizeof(CHAR16)))){
-		AsciiStrToUnicodeStrS(p,w,l);
-		if((dp=ConvertTextToDevicePath(w))){
-			if(!EFI_ERROR(gBS->LoadImage(FALSE,gImageHandle,dp,NULL,0,&ih))){
-				gBS->StartImage(ih,&sz,NULL);
-				gBS->UnloadImage(ih);
-			}else tlog_error("resume: load image failed");
-			FreePool(dp);
-		}else tlog_error("resume: bad device path");
-		FreePool(w);
-	}
-	free(p);
-}
+void boot_resume_efi(void){}
 
 int run_boot_efi(boot_config*boot){
 	static char img[PATH_MAX];
