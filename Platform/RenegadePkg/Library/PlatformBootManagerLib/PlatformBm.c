@@ -504,6 +504,15 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
       &gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
   Status = EfiBootManagerAddKeyOptionVariable(
       NULL, (UINT16)OptionSimpleInit, 0, &UP, NULL);
+  ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+  {
+    EFI_INPUT_KEY Down;
+
+    Down.ScanCode    = SCAN_DOWN;
+    Down.UnicodeChar = CHAR_NULL;
+    Status = EfiBootManagerAddKeyOptionVariable(
+        NULL, (UINT16)OptionSimpleInit, 0, &Down, NULL);
+  }
 #else
   Status = EfiBootManagerAddKeyOptionVariable(
       NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
@@ -778,7 +787,7 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
   Status = BootLogoUpdateProgress(
       White.Pixel, Black.Pixel,
 #ifdef ENABLE_SIMPLE_INIT
-      L"Starting SimpleInitGUI...",
+      L"Press Volume Up/Down for Simple Init",
 #else
       L"Press any side button for Boot Options",
 #endif
