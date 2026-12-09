@@ -496,14 +496,14 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
   Status          = EfiBootManagerGetBootManagerMenu(&BootOption);
   ASSERT_EFI_ERROR(Status);
 #ifdef ENABLE_SIMPLE_INIT
-
   //
-  // Register Simple Init GUI APP
+  // Keep Simple Init as a boot option so it is listed in the boot menu
   //
-  UINT16 OptionSimpleInit = PlatformRegisterFvBootOption(
+  (VOID)PlatformRegisterFvBootOption(
       &gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
+#endif
   Status = EfiBootManagerAddKeyOptionVariable(
-      NULL, (UINT16)OptionSimpleInit, 0, &UP, NULL);
+      NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
   ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
   {
     EFI_INPUT_KEY Down;
@@ -511,12 +511,8 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
     Down.ScanCode    = SCAN_DOWN;
     Down.UnicodeChar = CHAR_NULL;
     Status = EfiBootManagerAddKeyOptionVariable(
-        NULL, (UINT16)OptionSimpleInit, 0, &Down, NULL);
+        NULL, (UINT16)BootOption.OptionNumber, 0, &Down, NULL);
   }
-#else
-  Status = EfiBootManagerAddKeyOptionVariable(
-      NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
-#endif
   ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
 }
 
@@ -687,7 +683,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       Print(VERSION_STRING_PREFIX L"%s\n", PcdGetPtr(PcdFirmwareVersionString));
     }
 #ifdef ENABLE_SIMPLE_INIT
-    Print(L"Press any side button for SimpleInitGUI");
+    Print(L"Press any side button for Boot Menu");
 #else
     Print(L"Press any side button for Boot Options");
 #endif
@@ -787,7 +783,7 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
   Status = BootLogoUpdateProgress(
       White.Pixel, Black.Pixel,
 #ifdef ENABLE_SIMPLE_INIT
-      L"Press Volume Up/Down for Simple Init",
+      L"Press Volume Up/Down for Boot Menu",
 #else
       L"Press any side button for Boot Options",
 #endif
