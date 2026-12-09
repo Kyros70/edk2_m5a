@@ -16,6 +16,15 @@ int run_boot_uefi_option(boot_config*boot){
 	UINTN cnt=0,i=0,opt;
 	EFI_BOOT_MANAGER_LOAD_OPTION*bo;
 	if(confd_get_type_base(boot->key,"option")!=TYPE_INTEGER)ERET(EINVAL);
+	if(confd_get_integer_base(boot->key,"option",0x10000)==0xFFFE){
+		/* special option: the UEFI Boot Manager Menu (UiApp front page with the SMBIOS info) */
+		EFI_BOOT_MANAGER_LOAD_OPTION menu;
+		if(EFI_ERROR(EfiBootManagerGetBootManagerMenu(&menu)))
+			return ENUM(trlog_warn(ENOENT,"no boot manager menu"));
+		EfiBootManagerBoot(&menu);
+		EfiBootManagerFreeLoadOption(&menu);
+		return 0;
+	}
 	if(!(bo=EfiBootManagerGetLoadOptions(&cnt,LoadOptionTypeBoot))||cnt<=0)
 		return ENUM(trlog_warn(ENOENT,"no any option found"));
 	opt=(UINTN)confd_get_integer_base(boot->key,"option",0x10000);
