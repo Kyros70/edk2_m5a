@@ -361,20 +361,13 @@ PlatformPrioritizeDiskBootOptions (
   if (Order != NULL) {
     N = 0;
     for (I = 0; I < Count; I++) {
-      if ((Opts[I].Description != NULL) && (StrCmp (Opts[I].Description, L"Simple Init") == 0)) {
-        Order[N++] = (UINT16)Opts[I].OptionNumber;
-      }
-    }
-    for (I = 0; I < Count; I++) {
       IsDisk = (Opts[I].Description != NULL) && (StrnCmp (Opts[I].Description, L"UEFI Misc Device", 16) == 0);
       if (IsDisk) {
         Order[N++] = (UINT16)Opts[I].OptionNumber;
       }
     }
     for (I = 0; I < Count; I++) {
-      IsDisk = (Opts[I].Description != NULL) &&
-               ((StrnCmp (Opts[I].Description, L"UEFI Misc Device", 16) == 0) ||
-                (StrCmp (Opts[I].Description, L"Simple Init") == 0));
+      IsDisk = (Opts[I].Description != NULL) && (StrnCmp (Opts[I].Description, L"UEFI Misc Device", 16) == 0);
       if (!IsDisk) {
         Order[N++] = (UINT16)Opts[I].OptionNumber;
       }
@@ -509,8 +502,17 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
   //
   UINT16 OptionSimpleInit = PlatformRegisterFvBootOption(
       &gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-  (VOID)OptionSimpleInit;
-  Status = EFI_SUCCESS;
+  Status = EfiBootManagerAddKeyOptionVariable(
+      NULL, (UINT16)OptionSimpleInit, 0, &UP, NULL);
+  ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+  {
+    EFI_INPUT_KEY Down;
+
+    Down.ScanCode    = SCAN_DOWN;
+    Down.UnicodeChar = CHAR_NULL;
+    Status = EfiBootManagerAddKeyOptionVariable(
+        NULL, (UINT16)OptionSimpleInit, 0, &Down, NULL);
+  }
 #else
   Status = EfiBootManagerAddKeyOptionVariable(
       NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
@@ -737,6 +739,22 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       &gTouchDiagAppFileGuid, L"Touch Diagnostics", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
   PlatformPrioritizeDiskBootOptions ();
+  {
+    UINT16                       SiNum;
+    EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
+    CHAR16                       SiVar[16];
+
+    //
+    // Boot straight into Simple Init (no hotkey). If it fails or returns,
+    // BDS continues with the normal boot order.
+    //
+    SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
+    UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
+    if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
+      EfiBootManagerBoot (&SiOpt);
+      EfiBootManagerFreeLoadOption (&SiOpt);
+    }
+  }
 #endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
