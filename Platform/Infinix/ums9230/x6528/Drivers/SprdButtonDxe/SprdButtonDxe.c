@@ -181,21 +181,21 @@ ScanTimerHandler (
     return;
   }
 
-  // --- Volume Up (SCAN_UP) ---
+  // --- Volume Up (SCAN_ESC) ---
   if (volUp) {
     if (!lastVolUp) {
-      EFI_INPUT_KEY Key = { SCAN_UP, 0 };
+      EFI_INPUT_KEY Key = { SCAN_ESC, 0 };
       EnqueueKey (&Key);
       holdVolUp = 0;
       repeatVolUp = FALSE;
     } else {
       holdVolUp++;
       if (holdVolUp == 5) {
-        EFI_INPUT_KEY Key = { SCAN_UP, 0 };
+        EFI_INPUT_KEY Key = { SCAN_ESC, 0 };
         EnqueueKey (&Key);
         repeatVolUp = TRUE;
       } else if (holdVolUp > 5 && repeatVolUp && (holdVolUp % 3) == 0) {
-        EFI_INPUT_KEY Key = { SCAN_UP, 0 };
+        EFI_INPUT_KEY Key = { SCAN_ESC, 0 };
         EnqueueKey (&Key);
       }
     }

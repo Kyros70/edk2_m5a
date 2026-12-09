@@ -472,7 +472,6 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
 {
   EFI_STATUS                   Status;
   EFI_INPUT_KEY                Enter;
-  EFI_INPUT_KEY                UP;
   EFI_INPUT_KEY                Esc;
   EFI_BOOT_MANAGER_LOAD_OPTION BootOption;
 
@@ -487,23 +486,14 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
   ASSERT_EFI_ERROR(Status);
 
   //
-  // Map UP and ESC to Boot Manager Menu or SimpleInitGUI
+  // Map ESC (volume up) and DOWN to Boot Manager Menu
   //
-  UP.ScanCode     = SCAN_UP;
-  UP.UnicodeChar  = CHAR_NULL;
   Esc.ScanCode    = SCAN_ESC;
   Esc.UnicodeChar = CHAR_NULL;
   Status          = EfiBootManagerGetBootManagerMenu(&BootOption);
   ASSERT_EFI_ERROR(Status);
-#ifdef ENABLE_SIMPLE_INIT
-  //
-  // Keep Simple Init as a boot option so it is listed in the boot menu
-  //
-  (VOID)PlatformRegisterFvBootOption(
-      &gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-#endif
   Status = EfiBootManagerAddKeyOptionVariable(
-      NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
+      NULL, (UINT16)BootOption.OptionNumber, 0, &Esc, NULL);
   ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
   {
     EFI_INPUT_KEY Down;
@@ -682,11 +672,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
     if (FirmwareVerLength > 0) {
       Print(VERSION_STRING_PREFIX L"%s\n", PcdGetPtr(PcdFirmwareVersionString));
     }
-#ifdef ENABLE_SIMPLE_INIT
-    Print(L"Press any side button for Boot Menu");
-#else
     Print(L"Press any side button for Boot Options");
-#endif
   }
   else if (FirmwareVerLength > 0) {
     Status = gBS->HandleProtocol(
@@ -729,13 +715,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   //
   PlatformRegisterFvBootOption(
       &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
-  PlatformRegisterFvBootOption(
-      &gShowLogsAppFileGuid, L"Show previous boot logs", LOAD_OPTION_ACTIVE);
-  PlatformRegisterFvBootOption(
-      &gTouchDiagAppFileGuid, L"Touch Diagnostics", LOAD_OPTION_ACTIVE);
-#ifdef ENABLE_SIMPLE_INIT
   PlatformPrioritizeDiskBootOptions ();
-#endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
   //
@@ -782,11 +762,7 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
 
   Status = BootLogoUpdateProgress(
       White.Pixel, Black.Pixel,
-#ifdef ENABLE_SIMPLE_INIT
-      L"Press Volume Up/Down for Boot Menu",
-#else
       L"Press any side button for Boot Options",
-#endif
       White.Pixel, (Timeout - TimeoutRemain) * 100 / Timeout, 0);
   if (EFI_ERROR(Status)) {
     Print(L".");
@@ -802,16 +778,4 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
 **/
 VOID EFIAPI PlatformBootManagerUnableToBoot(VOID)
 {
-#ifdef ENABLE_SIMPLE_INIT
-  EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
-  CHAR16                       SiVar[16];
-  UINT16                       SiNum;
-
-  SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-  UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
-  if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
-    EfiBootManagerBoot (&SiOpt);
-    EfiBootManagerFreeLoadOption (&SiOpt);
-  }
-#endif
 }
