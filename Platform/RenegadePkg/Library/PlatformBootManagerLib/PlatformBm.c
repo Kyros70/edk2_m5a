@@ -687,7 +687,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       Print(VERSION_STRING_PREFIX L"%s\n", PcdGetPtr(PcdFirmwareVersionString));
     }
 #ifdef ENABLE_SIMPLE_INIT
-    Print(L"Starting SimpleInitGUI...");
+    Print(L"Press any side button for SimpleInitGUI");
 #else
     Print(L"Press any side button for Boot Options");
 #endif
@@ -739,22 +739,6 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       &gTouchDiagAppFileGuid, L"Touch Diagnostics", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
   PlatformPrioritizeDiskBootOptions ();
-  {
-    UINT16                       SiNum;
-    EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
-    CHAR16                       SiVar[16];
-
-    //
-    // Boot straight into Simple Init (no hotkey). If it fails or returns,
-    // BDS continues with the normal boot order.
-    //
-    SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-    UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
-    if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
-      EfiBootManagerBoot (&SiOpt);
-      EfiBootManagerFreeLoadOption (&SiOpt);
-    }
-  }
 #endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
@@ -803,7 +787,7 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
   Status = BootLogoUpdateProgress(
       White.Pixel, Black.Pixel,
 #ifdef ENABLE_SIMPLE_INIT
-      L"Starting SimpleInitGUI...",
+      L"Press Volume Up/Down for Simple Init",
 #else
       L"Press any side button for Boot Options",
 #endif
