@@ -13,6 +13,9 @@
 #include<Library/MemoryAllocationLib.h>
 #include<Library/UefiBootServicesTableLib.h>
 #include<Protocol/LoadedImage.h>
+#include<Library/UefiBootManagerLib.h>
+#include<Library/UefiRuntimeServicesTableLib.h>
+#include<Guid/GlobalVariable.h>
 #include<Guid/FileInfo.h>
 #include"boot.h"
 #include"si_uefi.h"
@@ -77,6 +80,30 @@ static image_locator*locators[]={
 	locate_file,
 	NULL
 };
+
+// Windows bootmgr fails (BlMmInitialize 0xc000009a) when started while Simple Init
+// is still alive. Boot it from a clean state instead: BootNext + cold reset.
+static bool windows_via_reboot(EFI_DEVICE_PATH_PROTOCOL*dp,const char*img){
+	UINTN i,cnt=0;
+	UINT16 num=0xFFFF;
+	EFI_BOOT_MANAGER_LOAD_OPTION*o;
+	if(!AsciiStrStr(img,"bootmgfw")&&!AsciiStrStr(img,"BOOTMGFW"))return false;
+	if(!(o=EfiBootManagerGetLoadOptions(&cnt,LoadOptionTypeBoot)))return false;
+	for(i=0;i<cnt;i++)
+		if(o[i].FilePath&&GetDevicePathSize(o[i].FilePath)==GetDevicePathSize(dp)&&
+			!CompareMem(o[i].FilePath,dp,GetDevicePathSize(dp))){num=(UINT16)o[i].OptionNumber;break;}
+	if(num==0xFFFF)for(i=0;i<cnt;i++)
+		if(o[i].Description&&!StrnCmp(o[i].Description,L"UEFI Misc Device",16)){num=(UINT16)o[i].OptionNumber;break;}
+	EfiBootManagerFreeLoadOptions(o,cnt);
+	if(num==0xFFFF)return false;
+	if(EFI_ERROR(gRT->SetVariable(L"BootNext",&gEfiGlobalVariableGuid,
+		EFI_VARIABLE_NON_VOLATILE|EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,
+		sizeof(num),&num)))return false;
+	tlog_info("booting Windows via BootNext Boot%04x + reset",num);
+	confd_save_file(NULL);
+	gRT->ResetSystem(EfiResetCold,EFI_SUCCESS,0,NULL);
+	return true;
+}
 
 int run_boot_efi(boot_config*boot){
 	static char img[PATH_MAX];
@@ -144,6 +171,7 @@ int run_boot_efi(boot_config*boot){
 	dpt=ConvertDevicePathToText(dp,TRUE,FALSE);
 	if(dpt)UnicodeStrToAsciiStrS(dpt,img,sizeof(img));
 	else AsciiStrCpyS(img,sizeof(img),"(Unknown)");
+	if(windows_via_reboot(dp,img))EDONE();
 	confd_save_file(NULL);
 	tlog_info("start image '%s' ...",img);
 	st=gBS->StartImage(ih,&size,NULL);
