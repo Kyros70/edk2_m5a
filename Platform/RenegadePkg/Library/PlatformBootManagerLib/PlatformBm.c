@@ -736,19 +736,14 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   PlatformSetup();
 
   //
-  // Go straight to the Boot Manager Menu (no countdown); the user picks
-  // what to boot. Re-enter the menu if it is left without booting anything.
+  // Show the main menu (UiApp front page) right away, no countdown.
+  // Continue / leaving it lets BDS boot normally (Windows first).
   //
   {
     EFI_BOOT_MANAGER_LOAD_OPTION MenuOption;
 
     if (!EFI_ERROR(EfiBootManagerGetBootManagerMenu(&MenuOption))) {
-      for (;;) {
-        EfiBootManagerBoot(&MenuOption);
-        if (EFI_ERROR(MenuOption.Status)) {
-          break;
-        }
-      }
+      EfiBootManagerBoot(&MenuOption);
       EfiBootManagerFreeLoadOption(&MenuOption);
     }
   }
