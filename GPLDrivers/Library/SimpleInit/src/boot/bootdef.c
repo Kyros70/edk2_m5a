@@ -125,15 +125,6 @@ static struct initial_cfg{
 	},{
 		.valid=true,
 		.cfg={
-			.mode=BOOT_UEFI_OPTION,
-			.ident="uefi-setup",
-			.desc="UEFI Setup (SMBIOS / Boot Manager)",
-			.save=false,.replace=false,
-			.show=true,.enabled=true
-		},.args=NULL
-	},{
-		.valid=true,
-		.cfg={
 			.mode=BOOT_REBOOT,
 			.ident="android",
 			.desc="Android (switch to slot A)",
@@ -300,7 +291,6 @@ void boot_init_configs(void){
 	for(size_t i=0;(c=&initial_cfgs[i])->valid;i++)
 		boot_create_config(&c->cfg,c->args);
 	#ifdef ENABLE_UEFI
-	confd_set_integer_base("boot.configs.uefi-setup","option",0xFFFE);
 	confd_set_integer_base("boot.configs.android.extra","dtbo_id",1);
 	confd_set_integer_base("boot.configs.android-recovery.extra","dtbo_id",1);
 	confd_set_boolean_base("boot.configs.android.extra","use_uefi",false);
