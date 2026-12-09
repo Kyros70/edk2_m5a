@@ -16,6 +16,7 @@
 #include <Guid/SerialPortLibVendor.h>
 #include <Guid/TtyTerm.h>
 #include <IndustryStandard/Pci22.h>
+#include <Library/BaseLib.h>
 #include <Library/BootLogoLib.h>
 #include <Library/CapsuleLib.h>
 #include <Library/DevicePathLib.h>
@@ -341,8 +342,8 @@ PlatformRegisterFvBootOption(
 
 STATIC
 VOID
-PlatformPromoteBootOption (
-  UINT16 OptionNumber
+PlatformPrioritizeDiskBootOptions (
+  VOID
   )
 {
   EFI_BOOT_MANAGER_LOAD_OPTION *Opts;
@@ -350,17 +351,24 @@ PlatformPromoteBootOption (
   UINTN                        I;
   UINTN                        N;
   UINT16                       *Order;
+  BOOLEAN                      IsDisk;
 
   Opts = EfiBootManagerGetLoadOptions (&Count, LoadOptionTypeBoot);
   if (Opts == NULL || Count == 0) {
     return;
   }
-  Order = AllocatePool ((Count + 1) * sizeof (UINT16));
+  Order = AllocatePool (Count * sizeof (UINT16));
   if (Order != NULL) {
-    Order[0] = OptionNumber;
-    N = 1;
+    N = 0;
     for (I = 0; I < Count; I++) {
-      if (Opts[I].OptionNumber != OptionNumber) {
+      IsDisk = (Opts[I].Description != NULL) && (StrnCmp (Opts[I].Description, L"UEFI Misc Device", 16) == 0);
+      if (IsDisk) {
+        Order[N++] = (UINT16)Opts[I].OptionNumber;
+      }
+    }
+    for (I = 0; I < Count; I++) {
+      IsDisk = (Opts[I].Description != NULL) && (StrnCmp (Opts[I].Description, L"UEFI Misc Device", 16) == 0);
+      if (!IsDisk) {
         Order[N++] = (UINT16)Opts[I].OptionNumber;
       }
     }
@@ -670,7 +678,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       Print(VERSION_STRING_PREFIX L"%s\n", PcdGetPtr(PcdFirmwareVersionString));
     }
 #ifdef ENABLE_SIMPLE_INIT
-    Print(L"Starting SimpleInitGUI...");
+    Print(L"Press any side button for SimpleInitGUI");
 #else
     Print(L"Press any side button for Boot Options");
 #endif
@@ -721,112 +729,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   PlatformRegisterFvBootOption(
       &gTouchDiagAppFileGuid, L"Touch Diagnostics", LOAD_OPTION_ACTIVE);
 #ifdef ENABLE_SIMPLE_INIT
-  {
-    UINT16                       SiNum;
-    EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
-    CHAR16                       SiVar[16];
-    EFI_INPUT_KEY                SiKey;
-    UINTN                        SiIdx;
-    BOOLEAN                      SiDiag;
-
-    SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-    PlatformPromoteBootOption (SiNum);
-    UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
-    EfiBootManagerConnectAll ();
-    SiDiag = !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey));
-    if (SiDiag) {
-      EFI_HANDLE                   *Hs = NULL;
-      UINTN                        Hn = 0;
-      UINTN                        Hi;
-      UINTN                        Phys = 0;
-      UINTN                        Parts = 0;
-      EFI_BLOCK_IO_PROTOCOL        *Bio;
-      EFI_PARTITION_INFO_PROTOCOL  *Pi;
-
-      if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Hn, &Hs))) {
-        for (Hi = 0; Hi < Hn; Hi++) {
-          if (EFI_ERROR (gBS->HandleProtocol (Hs[Hi], &gEfiBlockIoProtocolGuid, (VOID **)&Bio))) {
-            continue;
-          }
-          if (!Bio->Media->LogicalPartition) {
-            Phys++;
-            Print (L"[BLK] disk %lu MB bs=%u ro=%d\n",
-                   MultU64x32 (Bio->Media->LastBlock + 1, Bio->Media->BlockSize) >> 20,
-                   Bio->Media->BlockSize, Bio->Media->ReadOnly);
-            if (Bio->Media->BlockSize >= 512 && Bio->Media->BlockSize <= 8192 && Bio->Media->LastBlock >= 1) {
-              UINT8       *Sec;
-              EFI_STATUS  Rs;
-
-              Sec = AllocateZeroPool (Bio->Media->BlockSize);
-              if (Sec != NULL) {
-                Rs = Bio->ReadBlocks (Bio, Bio->Media->MediaId, 1, Bio->Media->BlockSize, Sec);
-                Print (L"[BLK]   lba1 %r %02x%02x%02x%02x%02x%02x%02x%02x\n", Rs,
-                       Sec[0], Sec[1], Sec[2], Sec[3], Sec[4], Sec[5], Sec[6], Sec[7]);
-                FreePool (Sec);
-              }
-            }
-          } else {
-            Parts++;
-            if (!EFI_ERROR (gBS->HandleProtocol (Hs[Hi], &gEfiPartitionInfoProtocolGuid, (VOID **)&Pi)) &&
-                Pi->Type == PARTITION_TYPE_GPT &&
-                (StrStr (Pi->Info.Gpt.PartitionName, L"boot_a") != NULL ||
-                 StrStr (Pi->Info.Gpt.PartitionName, L"dtb_a") != NULL ||
-                 StrStr (Pi->Info.Gpt.PartitionName, L"dtbo_a") != NULL)) {
-              Print (L"[BLK]   part %s %lu KB\n", Pi->Info.Gpt.PartitionName,
-                     MultU64x32 (Bio->Media->LastBlock + 1, Bio->Media->BlockSize) >> 10);
-            }
-          }
-        }
-        FreePool (Hs);
-      }
-      Print (L"[BLK] %u disk(s), %u partition(s)\n", Phys, Parts);
-      {
-        EFI_GUID UfsDiagGuid = { 0x2c9d41e7, 0x58a3, 0x4b10, { 0x8f, 0x6e, 0x31, 0xd7, 0xa0, 0x95, 0xc4, 0x2b } };
-        CHAR8    UfsDiag[128];
-        UINTN    UfsDiagSize = sizeof (UfsDiag) - 1;
-
-        if (!EFI_ERROR (gRT->GetVariable (L"SprdUfsDiag", &UfsDiagGuid, NULL, &UfsDiagSize, UfsDiag))) {
-          UfsDiag[UfsDiagSize] = 0;
-          Print (L"[UFS] last failure: %a\n", UfsDiag);
-        }
-      }
-      gBS->Stall (8000000);
-    }
-
-    if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
-      EfiBootManagerBoot (&SiOpt);
-      if (EFI_ERROR (SiOpt.Status)) {
-        Print (L"\nSimple Init failed to start: %r\n", SiOpt.Status);
-        gBS->Stall (10000000);
-      }
-      if (SiDiag) {
-        Print (L"\nSimple Init returned: %r\n", SiOpt.Status);
-      }
-      if (SiDiag && SiOpt.ExitDataSize != 0 && SiOpt.ExitData != NULL) {
-        Print (L"ExitData: %.*s\n", (SiOpt.ExitDataSize / sizeof (CHAR16)), SiOpt.ExitData);
-      }
-      EfiBootManagerFreeLoadOption (&SiOpt);
-      if (SiDiag) {
-        EFI_GUID SiLogGuid = { 0x5a1c0de1, 0x0b0b, 0x4c4c, { 0x9d, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 } };
-        CHAR8    SiLog[4096];
-        UINTN    SiLogSize = sizeof (SiLog) - 1;
-
-        if (!EFI_ERROR (gRT->GetVariable (L"SimpleInitLog", &SiLogGuid, NULL, &SiLogSize, SiLog))) {
-          SiLog[SiLogSize] = 0;
-          Print (L"\n--- Simple Init log ---\n%a\n", SiLog);
-        } else {
-          Print (L"\n(no Simple Init log)\n");
-        }
-        for (SiIdx = 0; SiIdx < 20; SiIdx++) {
-          gBS->Stall (1000000);
-        }
-        while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &SiKey))) {
-        }
-      }
-    } else if (SiDiag) {
-      Print (L"\nCannot load option %s\n", SiVar);
-    }
-  }
+  PlatformPrioritizeDiskBootOptions ();
 #endif
 
 #ifdef ENABLE_LINUX_SIMPLE_MASS_STORAGE
@@ -892,4 +795,18 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
 
   If this function returns, BDS attempts to enter an infinite loop.
 **/
-VOID EFIAPI PlatformBootManagerUnableToBoot(VOID) { return; }
+VOID EFIAPI PlatformBootManagerUnableToBoot(VOID)
+{
+#ifdef ENABLE_SIMPLE_INIT
+  EFI_BOOT_MANAGER_LOAD_OPTION SiOpt;
+  CHAR16                       SiVar[16];
+  UINT16                       SiNum;
+
+  SiNum = PlatformRegisterFvBootOption (&gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
+  UnicodeSPrint (SiVar, sizeof (SiVar), L"Boot%04x", SiNum);
+  if (!EFI_ERROR (EfiBootManagerVariableToLoadOption (SiVar, &SiOpt))) {
+    EfiBootManagerBoot (&SiOpt);
+    EfiBootManagerFreeLoadOption (&SiOpt);
+  }
+#endif
+}
