@@ -52,6 +52,11 @@
   #
    gSprdTokenSpaceGuid.UsbMassStorage|TRUE
 
+  #
+  # Device tree location (used by FdtParserLib in PEI)
+  #
+  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x90400000
+
  #
  # Uart
  #
