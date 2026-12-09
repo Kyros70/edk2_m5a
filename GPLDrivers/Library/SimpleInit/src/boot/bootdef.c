@@ -125,12 +125,12 @@ static struct initial_cfg{
 	},{
 		.valid=true,
 		.cfg={
-			.mode=BOOT_LINUX,
+			.mode=BOOT_REBOOT,
 			.ident="android",
-			.desc="Android",
+			.desc="Android (switch to slot A)",
 			.save=false,.replace=false,
 			.show=true,.enabled=true
-		},.args=ANDROID_ARGS
+		},.args=EXTRA_ARG("slot-a")
 	},{
 		.valid=true,
 		.cfg={

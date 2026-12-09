@@ -36,6 +36,8 @@
   gEfiFileSystemVolumeLabelInfoIdGuid
 
 [Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid
   gEfiLoadedImageProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
 
@@ -52,4 +54,5 @@
   drivers.c
   efi_path.c
   reboot_uefi.c
+  slot.c
   uefi_option.c
