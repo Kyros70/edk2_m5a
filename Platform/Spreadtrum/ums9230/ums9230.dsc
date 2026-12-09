@@ -52,12 +52,6 @@
   #
    gSprdTokenSpaceGuid.UsbMassStorage|TRUE
 
-  #
-  # SimpleInit
-  #
-  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x90400000
-  gSimpleInitTokenSpaceGuid.PcdLoggerdUseConsole|FALSE
-
  #
  # Uart
  #
