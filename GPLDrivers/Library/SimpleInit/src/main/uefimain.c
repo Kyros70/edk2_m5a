@@ -56,12 +56,14 @@ static void show_bootmenu(void*d __attribute__((unused))){
 	bootmenu_draw();
 }
 
+extern void boot_resume_efi(void);
 static int post_main(){
 	int r;
 	logger_set_console(PcdGetBool(PcdLoggerdUseConsole));
 	si_log("[SI] >confd_init\n");confd_init();
 	si_log("[SI] >logger_init\n");logger_init();
 	si_log("[SI] logger_init done\n");
+	boot_resume_efi();
 	si_log("[SI] tlog_notice\n");
 	tlog_notice("initialize simple-init");
 	si_log("[SI] >gui_pre_init\n");
