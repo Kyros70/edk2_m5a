@@ -89,6 +89,18 @@ static VOID LogVal(PCWSTR Name, ULONG V)
     RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Name, REG_DWORD, &V, sizeof(V));
 }
 
+static ULONG QueryRegDword(PCWSTR Name, ULONG DefaultVal)
+{
+    ULONG Val = DefaultVal;
+    RTL_QUERY_REGISTRY_TABLE Q[2];
+    RtlZeroMemory(Q, sizeof(Q));
+    Q[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Q[0].Name = (PWSTR)Name;
+    Q[0].EntryContext = &Val;
+    (VOID)RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Q, NULL, NULL);
+    return Val;
+}
+
 static BOOLEAN AdiRead(PDEV_CTX C, ULONG Addr, PULONG Out)
 {
     ULONG I, V;
@@ -267,7 +279,14 @@ static VOID WorkerThread(PVOID Ctx)
                     BacklightToggle(C);
                 }
             }
-            if (!Ignore) Deliver(C, Now ? 1 : 0);
+            /*
+             * Do NOT send HID System Power Down (0x81) by default: with BasicDisplay.sys and no
+             * ACPI S3/S0ix resume firmware, Windows's default Sleep action leaves the screen
+             * permanently black. Opt in via HKLM\SOFTWARE\SprdPwrKey\SendHidPower = 1.
+             */
+            if (!Ignore && QueryRegDword(L"SendHidPower", 0) != 0) {
+                Deliver(C, Now ? 1 : 0);
+            }
         }
         Cand = Now;
     }
