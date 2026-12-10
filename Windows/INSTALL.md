@@ -2,7 +2,7 @@
 
 Flow and large parts of the scripts come from Seuj09/edk2-sprd (X6525 Windows 11 install).
 
-1. Run **Build Windows drivers (ARM64)** (needs to be green).
+1. Run **Build and sign Windows drivers (ARM64)** (needs to be green).
 2. Run **Build Windows 10 ARM64 install image (M5A)**. It takes a while and publishes a release
    (default tag `win10-arm64-m5a`) with `install.swm`, `install2.swm`, ... and `install_win10.cmd`.
    Drivers (UFS + touch) are already injected, OOBE is skipped, user `M5A` with an empty password logs in by itself.
@@ -21,4 +21,4 @@ Windows 11 23H2 22631 ARM64, the same one Seuj09/edk2-sprd uses; default tag `wi
 `install*.swm` and `install_win10.cmd` (the script keeps that name on purpose, so the Windows 10 WinPE ESP image
 installs it unchanged: DISM applies a newer image from an older WinPE and bcdboot is run from the applied system).
 Steps 3 to 6 above are identical. The image has OOBE skipped (BypassNRO + unattend), the UFS and touch drivers injected,
-and the same BCD flags. The other drivers (battery, power button, ...) are installed after the first boot as before.
+and the same BCD flags. Battery, power button and the audio probe drivers are injected too (the image skips any that failed to build).
