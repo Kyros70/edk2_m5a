@@ -55,7 +55,7 @@ jobs:
           if (-not $tag) { throw "no touch-driver-* release found; run Build Windows drivers (ARM64) first" }
           Write-Host "drivers release: $tag"
           New-Item -ItemType Directory -Force -Path C:\drv_in | Out-Null
-          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir C:\drv_in --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*'
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir C:\drv_in --pattern 'ChiponeTouch.*' --pattern 'SprdUfs.*' --pattern 'sprdbatt.*' --pattern 'sprdpwrkey.*' --pattern 'sprdaud.*'
           Get-ChildItem C:\drv_in | Format-Table Name, Length
           foreach ($f in Get-ChildItem C:\drv_in -Filter *.inf) {
             (Get-Content $f.FullName) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | Set-Content $f.FullName -Encoding ASCII
@@ -72,8 +72,12 @@ jobs:
           $inf2cat = Get-ChildItem "C:\wdk\x64" -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
-          foreach ($name in @("ChiponeTouch", "SprdUfs")) {
-            if (-not ((Test-Path "C:\drv_in\$name.inf") -and (Test-Path "C:\drv_in\$name.sys"))) { throw "missing $name in the drivers release" }
+          foreach ($name in @("ChiponeTouch", "SprdUfs", "sprdbatt", "sprdpwrkey", "sprdaud")) {
+            if (-not ((Test-Path "C:\drv_in\$name.inf") -and (Test-Path "C:\drv_in\$name.sys"))) {
+              if ($name -in @("ChiponeTouch", "SprdUfs")) { throw "missing $name in the drivers release" }
+              Write-Host "skipping $name (not in the drivers release)"
+              continue
+            }
             $dir = "C:\drv_out\$name"
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             Copy-Item "C:\drv_in\$name.inf", "C:\drv_in\$name.sys" $dir -Force
@@ -164,6 +168,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Add-Driver SprdUfs failed" }
           dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\ChiponeTouch\ChiponeTouch.inf" /ForceUnsigned
           if ($LASTEXITCODE -ne 0) { throw "Add-Driver ChiponeTouch failed" }
+          foreach ($name in @("sprdbatt", "sprdpwrkey", "sprdaud")) {
+            $inf = "C:\drv_out\$name\$name.inf"
+            if (Test-Path $inf) {
+              dism /Image:"$mnt" /Add-Driver /Driver:"$inf" /ForceUnsigned
+              if ($LASTEXITCODE -ne 0) { throw "Add-Driver $name failed" }
+            } else {
+              Write-Host "driver $name not available, skipped"
+            }
+          }
 
           reg load HKLM\W11_SYS "$mnt\Windows\System32\config\SYSTEM"
           if ($LASTEXITCODE -ne 0) { throw "reg load SYSTEM failed" }
