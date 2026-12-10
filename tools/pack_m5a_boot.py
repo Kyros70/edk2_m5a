@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack BootShim + UEFI FD into the stock X6528 boot image.
+"""Pack BootShim + UEFI FD into the stock M5A boot image.
 
 The stock image uses Android boot header v4 with a 38 MiB kernel region.
 We keep every header field, ramdisk, DTB, vbmeta and AVB footer byte-identical
@@ -30,14 +30,14 @@ def die(message: str) -> "NoReturn":
 def main() -> None:
     repo = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stock", type=Path, default=repo.parent / "boot-x6528.img")
+    parser.add_argument("--stock", type=Path, default=repo.parent / "boot-m5a.img")
     parser.add_argument("--bootshim", type=Path, default=repo / "tools/BootShim/BootShim.bin")
     parser.add_argument(
         "--fd",
         type=Path,
-        default=repo / "workspace/Build/x6528/RELEASE_CLANG38/FV/UMS9230_UEFI.fd",
+        default=repo / "workspace/Build/m5a/RELEASE_CLANG38/FV/UMS9230_UEFI.fd",
     )
-    parser.add_argument("--output", type=Path, default=repo.parent / "boot-x6528-uefi.img")
+    parser.add_argument("--output", type=Path, default=repo.parent / "boot-m5a-uefi.img")
     args = parser.parse_args()
 
     for path in (args.stock, args.bootshim, args.fd):

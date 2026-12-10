@@ -2,7 +2,7 @@
 Silicon/Spreadtrum/ums9230/Drivers/SprdNoWatchdogDxe/SprdNoWatchdogDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdClockDxe/SprdClockDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdGpioDxe/SprdGpioDxe.inf
-Platform/Infinix/ums9230/x6528/Drivers/SprdButtonDxe/SprdButtonDxe.inf
+Platform/FreeYond/ums9230/m5a/Drivers/SprdButtonDxe/SprdButtonDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/ChiponeTouchDxe/ChiponeTouchDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdUfsDxe/SprdUfsDxe.inf
 Silicon/Spreadtrum/ums9230/Drivers/SprdAgdspDxe/SprdAgdspDxe.inf

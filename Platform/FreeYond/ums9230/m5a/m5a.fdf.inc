@@ -11,8 +11,8 @@ FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
   SECTION UI = "AcpiTables"
 }
 
-// Mainline device tree blob: base UMS9230 DTB + X6528 DTBO applied with fdtoverlay.
+// Mainline device tree blob: base UMS9230 DTB + device DTBO applied with fdtoverlay.
 FILE FREEFORM = 9E4B9A0C-2F7D-4C21-B1D6-3E8A5F7C0D42 {
-  SECTION RAW = Platform/Infinix/ums9230/x6528/x6528.dtb
-  SECTION UI = "x6528.dtb"
+  SECTION RAW = Platform/FreeYond/ums9230/m5a/m5a.dtb
+  SECTION UI = "m5a.dtb"
 }
