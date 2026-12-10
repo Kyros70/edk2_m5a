@@ -51,6 +51,14 @@ typedef struct _BL_EXT {
     WMILIB_CONTEXT Wmi;
 } BL_EXT, *PBL_EXT;
 
+#define LOG_KEY L"\\Registry\\Machine\\SOFTWARE\\SprdBl"
+static ULONG g_QueryCalls, g_MethodCalls;
+
+static VOID LogVal(PCWSTR Name, ULONG V)
+{
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Name, REG_DWORD, &V, sizeof(V));
+}
+
 static UNICODE_STRING g_RegPath;
 static WCHAR g_RegBuf[260];
 
@@ -127,6 +135,8 @@ static NTSTATUS BlQueryDataBlock(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, 
     NTSTATUS S = STATUS_SUCCESS;
     UNREFERENCED_PARAMETER(InstanceIndex);
 
+    LogVal(L"QueryCalls", ++g_QueryCalls);
+    LogVal(L"LastQueryGuid", GuidIndex);
     if (InstanceCount != 1) {
         return WmiCompleteRequest(Dev, Irp, STATUS_WMI_INSTANCE_NOT_FOUND, 0, IO_NO_INCREMENT);
     }
@@ -162,6 +172,12 @@ static NTSTATUS BlExecuteMethod(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, U
     UNREFERENCED_PARAMETER(InstanceIndex);
     UNREFERENCED_PARAMETER(OutBufferSize);
 
+    LogVal(L"MethodCalls", ++g_MethodCalls);
+    LogVal(L"LastGuid", GuidIndex);
+    LogVal(L"LastMethodId", MethodId);
+    LogVal(L"LastInSize", InBufferSize);
+    LogVal(L"LastOutSize", OutBufferSize);
+    if (InBufferSize >= 1) LogVal(L"LastInByte4", InBufferSize > 4 ? Buffer[4] : Buffer[0]);
     if (GuidIndex != 1) {
         return WmiCompleteRequest(Dev, Irp, STATUS_WMI_GUID_NOT_FOUND, 0, IO_NO_INCREMENT);
     }
@@ -169,7 +185,9 @@ static NTSTATUS BlExecuteMethod(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, U
      * other two methods take 0 or 1 byte, so the input size tells them apart whatever their ids. */
     if (InBufferSize >= sizeof(SET_BRIGHT_IN)) {
         SET_BRIGHT_IN *In = (SET_BRIGHT_IN *)Buffer;
+        LogVal(L"LastSetPercent", In->Brightness);
         SetPercent(E, In->Brightness);
+        LogVal(L"LastDuty", E->Pwm ? PwmGetDuty(E) : 0xFFFFFFFF);
     } else if (MethodId > 8) {
         S = STATUS_WMI_ITEMID_NOT_FOUND;
     }
@@ -320,6 +338,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING Reg)
     g_RegPath.Length = (USHORT)Len;
     g_RegPath.MaximumLength = sizeof(g_RegBuf);
 
+    RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, LOG_KEY);
+    LogVal(L"DriverLoaded", 1);
     for (I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) DrvObj->MajorFunction[I] = BlDefault;
     DrvObj->MajorFunction[IRP_MJ_PNP] = BlPnp;
     DrvObj->MajorFunction[IRP_MJ_POWER] = BlPower;
