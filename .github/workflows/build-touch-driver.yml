@@ -42,6 +42,11 @@ jobs:
         run: |
           bash Windows/ci-build.sh Windows/SprdBacklight sprdbl
 
+      - name: Build sprdaud.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdAudio sprdaud
+
       - name: Collect
         run: |
           mkdir -p out
@@ -57,6 +62,9 @@ jobs:
           fi
           if [ -f Windows/SprdBacklight/build/sprdbl.sys ]; then
             cp Windows/SprdBacklight/build/sprdbl.sys Windows/SprdBacklight/sprdbl.inf out/
+          fi
+          if [ -f Windows/SprdAudio/build/sprdaud.sys ]; then
+            cp Windows/SprdAudio/build/sprdaud.sys Windows/SprdAudio/sprdaud.inf out/
           fi
           cp Windows/install_sprdbatt.cmd out/
           ls -l out
