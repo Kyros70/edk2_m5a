@@ -1,0 +1,33 @@
+name: Build brightness tool (M5A)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: namespace-profile-edk
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows/BrightnessTool
+
+      - name: Install mingw
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686 binutils-mingw-w64-i686
+
+      - name: Build M5ABrightness.exe (32-bit, runs on ARM64 Windows)
+        working-directory: Windows/BrightnessTool
+        run: |
+          i686-w64-mingw32-windres app.rc -O coff -o app.o
+          i686-w64-mingw32-gcc -O2 -municode -mwindows -static -s -o M5ABrightness.exe brightness.c app.o -lcomctl32
+          ls -l M5ABrightness.exe
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view brightness-tool 2>/dev/null && gh release delete brightness-tool --yes --cleanup-tag || true
+          gh release create brightness-tool Windows/BrightnessTool/M5ABrightness.exe --repo "$GITHUB_REPOSITORY" --title "M5A brightness tool" --notes "Run M5ABrightness.exe (asks for administrator). Slider 0-100% sets HKLM\SOFTWARE\SprdPwrKey\Brightness, applied by the sprdpwrkey driver."
