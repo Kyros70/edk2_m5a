@@ -6,7 +6,6 @@
  * Result is logged with DEBUG and stored in the NV variable SprdAgdspStatus.
  */
 #include <Uefi.h>
-#include <Library/UefiLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -192,10 +191,6 @@ OnReadyToBoot (EFI_EVENT Event, VOID *Context)
 
   DEBUG ((DEBUG_ERROR, "AGDSP: load=%r bytes=0x%x vec=0x%08x status 0x%08x -> 0x%08x running=%d\n",
           (EFI_STATUS)R.LoadStatus, R.LoadedBytes, R.BootVector, R.StatusBefore, R.StatusAfter, R.Running));
-
-  Print (L"AGDSP: load=%r bytes=0x%x vec=0x%08x status 0x%08x -> 0x%08x running=%d\n",
-         (EFI_STATUS)R.LoadStatus, R.LoadedBytes, R.BootVector, R.StatusBefore, R.StatusAfter, R.Running);
-  gBS->Stall (8000000);
 
   gRT->SetVariable (L"SprdAgdspStatus", &mAgdspVarGuid,
                     EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
