@@ -29,7 +29,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path C:\pwr | Out-Null
           gh release download $tag --repo $env:GITHUB_REPOSITORY --dir C:\pwr --pattern 'sprdbl.*'
           if (-not ((Test-Path C:\pwr\sprdbl.sys) -and (Test-Path C:\pwr\sprdbl.inf))) { throw "sprdbl.sys/.inf missing in $tag; run Build Windows drivers (ARM64) first" }
-          (Get-Content C:\pwr\sprdbl.inf) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | Set-Content C:\pwr\sprdbl.inf -Encoding ASCII
+          (Get-Content C:\pwr\sprdbl.inf) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | ForEach-Object { $_ -replace '^DriverVer=.*', ("DriverVer=" + (Get-Date -Format 'MM/dd/yyyy') + ",1.0.0.$env:GITHUB_RUN_NUMBER") } | Set-Content C:\pwr\sprdbl.inf -Encoding ASCII
           Get-ChildItem C:\pwr
 
       - name: Catalog and test-sign
