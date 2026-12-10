@@ -78,6 +78,12 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
             Name (_UID, 0)
             Method (_STA, 0, NotSerialized) { Return (0x0F) }
         }
+        Device (AUDI)
+        {
+            Name (_HID, "SPRD0A03")
+            Name (_UID, 0)
+            Method (_STA, 0, NotSerialized) { Return (0x0F) }
+        }
         Device (PMI0)
         {
             Name (_HID, "SPRD2730")

@@ -1,0 +1,66 @@
+name: Sign audio probe driver (M5A)
+
+# Catalogs and test-signs sprdaud (audio DSP link probe) from the latest touch-driver release so it can be installed
+# with pnputil from inside Windows. Run Build Windows drivers first, then this.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - name: Fetch sprdaud from the latest touch-driver release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tags = gh release list --repo $env:GITHUB_REPOSITORY --limit 50 --json tagName -q '.[].tagName' | Where-Object { $_ -like 'touch-driver-*' }
+          $tag = $tags | Sort-Object { [int]($_ -replace '\D', '') } | Select-Object -Last 1
+          Write-Host "drivers release: $tag"
+          New-Item -ItemType Directory -Force -Path C:\pwr | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir C:\pwr --pattern 'sprdaud.*'
+          if (-not ((Test-Path C:\pwr\sprdaud.sys) -and (Test-Path C:\pwr\sprdaud.inf))) { throw "sprdaud.sys/.inf missing in $tag; run Build Windows drivers (ARM64) first" }
+          (Get-Content C:\pwr\sprdaud.inf) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | ForEach-Object { $_ -replace '^DriverVer=.*', ("DriverVer=" + (Get-Date -Format 'MM/dd/yyyy') + ",1.0.0.$env:GITHUB_RUN_NUMBER") } | Set-Content C:\pwr\sprdaud.inf -Encoding ASCII
+          Get-ChildItem C:\pwr
+
+      - name: Catalog and test-sign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk | Out-Null
+          curl.exe -fsSL -o C:\wdk\wdkx64.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/$ver/microsoft.windows.wdk.x64.$ver.nupkg"
+          Expand-Archive -Path C:\wdk\wdkx64.zip -DestinationPath C:\wdk\x64 -Force
+          $inf2cat = Get-ChildItem "C:\wdk\x64" -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          Export-Certificate -Cert $cert -FilePath C:\pwr\m5a_test.cer | Out-Null
+          & $inf2cat.FullName "/driver:C:\pwr" "/os:10_VB_ARM64"
+          if (-not (Test-Path C:\pwr\sprdaud.cat)) { throw "Inf2Cat did not produce sprdaud.cat (exit $LASTEXITCODE)" }
+          foreach ($f in @("C:\pwr\sprdaud.sys", "C:\pwr\sprdaud.cat")) {
+            & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $f
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+          }
+          Copy-Item Windows\install_sprdaud.cmd C:\pwr\
+          Get-ChildItem C:\pwr | Format-Table Name, Length
+
+      - name: Publish small release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          gh release view sprdaud-signed 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete sprdaud-signed --yes --cleanup-tag }
+          $ErrorActionPreference = "Stop"
+          $files = Get-ChildItem C:\pwr\* | ForEach-Object { $_.FullName }
+          gh release create sprdaud-signed @files --title "sprdaud signed package (M5A)" --notes "Copy all files to one folder in Windows, run install_sprdaud.cmd as administrator, reboot."
