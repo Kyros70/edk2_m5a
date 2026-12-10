@@ -40,6 +40,6 @@ Base: SPEEDFIRE7's Infinix Hot 40i port of edk2-sprd, full tree included, with t
 ## TODO
 - Rebuild from this tree (needs rootfs_data.S from the SimpleInit generator; not in the repo)
 - Confirm which FDT PrePi/MemoryPeim reads for the Mem8G selection (embedded dtb vs bootloader dtb)
-- M5A dtb from kyros70/android_kernel_ums9230 instead of the old base dtb
+- DONE: m5a.dtb is now the stock M5A dtb + dtbo entry 1 merged (from m5a-aospdtgen prebuilts)
 - 16 vs 24 bpp framebuffer (cmdline logo_bpix=24)
 - PcdSystemMemorySize is still 0xBDFA0000 (base port)
