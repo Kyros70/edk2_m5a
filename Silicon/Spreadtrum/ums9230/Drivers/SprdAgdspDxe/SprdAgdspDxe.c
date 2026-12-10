@@ -167,13 +167,15 @@ OnReadyToBoot (EFI_EVENT Event, VOID *Context)
   if (mDone) {
     return;
   }
-  mDone = TRUE;
-  gBS->CloseEvent (Event);
 
   ZeroMem (&R, sizeof (R));
   R.Magic        = 0x50534441;
   R.StatusBefore = MmioRead32 ((UINTN)REG_STATUS);
   R.LoadStatus   = (UINT32)LoadFirmware (&R.LoadedBytes);
+  if ((EFI_STATUS)R.LoadStatus == EFI_NOT_FOUND && Context == NULL) {
+    return;
+  }
+  mDone = TRUE;
   if (R.LoadStatus == 0) {
     StartDsp ();
     for (T = 0; T < 2000; T++) {
@@ -207,6 +209,21 @@ SprdAgdspEntryPoint (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  return gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, OnReadyToBoot, NULL,
-                             &gEfiEventReadyToBootGuid, &mReadyEvent);
+  EFI_STATUS  Status;
+  EFI_EVENT   PartEvent;
+  VOID        *Reg;
+
+  /* final fallback: runs and reports at ReadyToBoot even if the partition never showed up */
+  Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, OnReadyToBoot, (VOID *)1,
+                               &gEfiEventReadyToBootGuid, &mReadyEvent);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  /* normal path: run as soon as the GPT partitions appear (before the boot menu) */
+  Status = gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, OnReadyToBoot, NULL, &PartEvent);
+  if (!EFI_ERROR (Status)) {
+    gBS->RegisterProtocolNotify (&gEfiPartitionInfoProtocolGuid, PartEvent, &Reg);
+  }
+  return EFI_SUCCESS;
 }
