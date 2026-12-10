@@ -20,7 +20,7 @@ sprdbl.sys=1
 %ProviderName%=Standard,NTarm64
 
 [Standard.NTarm64]
-%DeviceDesc%=Bl_Inst,ROOT\SPRDBL
+%DeviceDesc%=Bl_Inst,ACPI\SPRD0A02
 
 [Bl_Inst.NT]
 CopyFiles=Bl_Files

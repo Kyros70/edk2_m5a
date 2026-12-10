@@ -51,7 +51,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
           }
           Copy-Item Windows\install_sprdbl.cmd C:\pwr\
-          Copy-Item Windows\install_sprdbl_device.ps1 C:\pwr\
           Get-ChildItem C:\pwr | Format-Table Name, Length
 
       - name: Publish small release
