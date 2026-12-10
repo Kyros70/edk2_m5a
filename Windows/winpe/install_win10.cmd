@@ -2,21 +2,25 @@
 setlocal enabledelayedexpansion
 title M5A Windows 10 ARM64 auto installer
 echo === Freeyond M5A Windows 10 ARM64 auto installer ===
-echo (flow from Seuj09/edk2-sprd install_win11.cmd)
+echo (flow from Seuj09/edk2-sprd install_win11.cmd, ESP reformat for 4K sectors)
 set WINDRV=
-set ESPDRV=
-for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (
-  if exist %%d:\install.swm set WINDRV=%%d:
-  if exist %%d:\EFI\Boot\bootaa64.efi set ESPDRV=%%d:
-)
+for %%d in (C D E F G H I J K L M N O P Q R T U V W Y Z) do if exist %%d:\install.swm set WINDRV=%%d:
 if not defined WINDRV (
-  echo ERROR: install.swm not found on any volume. Copy install*.swm to the winos partition.
+  echo ERROR: install.swm not found on any volume.
   goto fail
 )
-if not defined ESPDRV (
-  echo ERROR: ESP with EFI\Boot\bootaa64.efi not found.
-  goto fail
+set ESPDRV=S:
+if exist S:\EFI\Boot\bootaa64.efi goto espok
+dir S:\ >nul 2>&1
+if errorlevel 1 (
+  echo ESP S: is not readable, formatting FAT32 with the disk sector size ...
+  format S: /fs:fat32 /q /y /v:WINESP
+  if errorlevel 1 (
+    echo ERROR: format S: failed
+    goto fail
+  )
 )
+:espok
 echo Windows volume: %WINDRV%
 echo ESP volume:     %ESPDRV%
 echo Applying image, this takes several minutes ...
@@ -31,6 +35,8 @@ if errorlevel 1 (
   echo ERROR: bcdboot failed
   goto fail
 )
+if not exist %ESPDRV%\EFI\Boot mkdir %ESPDRV%\EFI\Boot
+copy /y %WINDRV%\Windows\Boot\EFI\bootmgfw.efi %ESPDRV%\EFI\Boot\bootaa64.efi
 set BCD=%ESPDRV%\EFI\Microsoft\Boot\BCD
 bcdedit /store %BCD% /set {default} numproc @NUMPROC@
 bcdedit /store %BCD% /set {default} testsigning on
@@ -43,13 +49,14 @@ bcdedit /store %BCD% /set {bootmgr} nointegritychecks on
 bcdedit /store %BCD% /set {bootmgr} displaybootmenu no
 bcdedit /store %BCD% /set {bootmgr} timeout 3
 del /q %WINDRV%\install*.swm
-ren %WINDRV%\install_win10.cmd install_win10.done
-echo.
-echo ===== INSTALL COMPLETE, rebooting into Windows =====
-set /a N=15*20000
-for /l %%i in (1,1,%N%) do rem
-wpeutil reboot
-exit /b 0
+(
+  ren %WINDRV%\install_win10.cmd install_win10.done
+  echo.
+  echo ===== INSTALL COMPLETE, rebooting into Windows =====
+  for /l %%i in (1,1,300000) do rem
+  wpeutil reboot
+  exit /b 0
+)
 
 :fail
 echo.
