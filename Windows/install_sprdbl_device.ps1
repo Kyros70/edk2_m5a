@@ -1,6 +1,18 @@
 # Creates the ROOT\SPRDBL device and binds sprdbl.inf to it (what "devcon install" does).
 # Needed because the pnputil on this Windows build has no /add-device.
 $ErrorActionPreference = 'Stop'
+Write-Host ("PowerShell: PROCESSOR_ARCHITECTURE=" + $env:PROCESSOR_ARCHITECTURE + " PROCESSOR_ARCHITEW6432=" + $env:PROCESSOR_ARCHITEW6432 + " 64bit=" + [Environment]::Is64BitProcess)
+# SetupAPI refuses to register devices from a 32-bit (WOW64) process (error 0xE0000235):
+# if this is one, run the same script again with the native PowerShell.
+if (($env:PROCESSOR_ARCHITEW6432 -or -not [Environment]::Is64BitProcess) -and -not $env:SPRDBL_RELAUNCHED) {
+    $native = Join-Path $env:windir 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path $native) {
+        Write-Host "32-bit PowerShell detected, relaunching with the native one: $native"
+        $env:SPRDBL_RELAUNCHED = '1'
+        & $native -NoProfile -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path
+        exit $LASTEXITCODE
+    }
+}
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 $inf = Join-Path $src 'sprdbl.inf'
 $hwid = 'ROOT\SPRDBL'
@@ -55,4 +67,5 @@ public static class RootDev {
 '@
 $r = [RootDev]::Create($hwid, $inf)
 Write-Host $r
+if ($r -like '*-536870347*') { Write-Host 'Error 0xE0000235 = still running as a 32-bit process; send me the PowerShell: line above.' }
 if ($r -notlike 'OK*') { exit 1 }
