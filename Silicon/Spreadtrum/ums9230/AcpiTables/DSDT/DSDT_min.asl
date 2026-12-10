@@ -66,6 +66,20 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "SPRD  ", "UMS9230 ", 1)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 179 }
             })
         }
+        // Arm Mali-G57 (Valhall r0p1, 0x9091), from Seuj09's GPU bring-up: reg 0x23100000/1MB,
+        // JOB/MMU/GPU shared GIC SPI 60 -> GSIV 92, COHERENCY_NONE -> _CCA = 0.
+        Device (GPU0)
+        {
+            Name (_HID, "SPRD9091")
+            Name (_UID, Zero)
+            Name (_CCA, Zero)
+            Method (_STA, 0, NotSerialized) { Return (0x0F) }
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0x23100000, 0x00100000)
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Shared) { 0x5C }
+            })
+        }
         Device (PWRK)
         {
             Name (_HID, "SPRD0A01")
