@@ -11,11 +11,8 @@ set SRC=%~dp0
 certutil -addstore -f Root "%SRC%m5a_test.cer"
 certutil -addstore -f TrustedPublisher "%SRC%m5a_test.cer"
 pnputil /add-driver "%SRC%sprdbl.inf" /install
-set PS=powershell
-if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%SRC%install_sprdbl_device.ps1"
 echo.
-echo Done. Reboot, then open Settings - System - Display: the brightness slider should be there.
+echo Done. Needs the UEFI with the BKLT ACPI device (SPRD0A02). Reboot, then open Settings - System - Display: the brightness slider should be there.
 echo Check: powershell -c "Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightness"
 pause
 exit /b 0
