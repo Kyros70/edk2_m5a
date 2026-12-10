@@ -25,7 +25,7 @@ Based on [edk2-sprd](https://github.com/hxzbaka/edk2-sprd) and [edk2-msm](https:
 
 ## Repository layout
 
-- `Platform/Infinix/ums9230`: the board package and device descriptions (memory map, ACPI, device tree)
+- `Platform/FreeYond/ums9230`: the board package and device descriptions (memory map, ACPI, device tree)
 - `Silicon/Spreadtrum/ums9230`: UEFI drivers (UFS, display, touch, GPIO, clocks, USB, AGDSP audio DSP, GPU) and the ACPI tables
 - `Platform/RenegadePkg`: boot manager and platform glue
 - `GPLDrivers`: Simple Init (the boot menu with touch)
@@ -62,7 +62,7 @@ Details and troubleshooting are in [Windows/INSTALL.md](Windows/INSTALL.md). Do 
 
 - Renegade Project's [edk2-msm](https://github.com/edk2-porting/edk2-msm)
 - [Seuj09](https://github.com/Seuj09) and his [edk2-sprd](https://github.com/Seuj09/edk2-sprd): the Windows install flow, SMP work and the UFS, touch and battery drivers
-- [hxzbaka/edk2-sprd](https://github.com/hxzbaka/edk2-sprd) and SPEEDFIRE7's edk2_X6528, the base of this tree
+- [hxzbaka/edk2-sprd](https://github.com/hxzbaka/edk2-sprd) and SPEEDFIRE7's Hot 40i port of edk2-sprd, the base of this tree
 - Gustave Monce and his [SurfaceDuoPkg](https://github.com/WOA-Project/SurfaceDuoPkg), the [DuoWoa Project](https://github.com/WOA-Project) and [Lumia950XLPkg](https://github.com/WOA-Project/Lumia950XLPkg)
 - [EFIDroid](https://github.com/efidroid) and [Ben (Bingxing) Wang](https://github.com/imbushuo/)
 - BigfootACA and his [SimpleInit](https://github.com/BigfootACA/simple-init) and [LinuxSimpleMassStorage](https://github.com/BigfootACA/linux-simple-mass-storage)
