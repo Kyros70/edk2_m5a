@@ -1,0 +1,142 @@
+name: Build and sign Windows drivers (ARM64)
+
+# Job 1 builds the drivers (sprdbl is discontinued and not built) and publishes the raw touch-driver-N release
+# the image workflows read. Job 2 catalogs and test-signs everything into one package (release m5a-drivers-signed)
+# that installs from inside Windows with install_m5a_drivers.cmd.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: namespace-profile-edk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm unzip curl mingw-w64-common
+
+      - name: Build ChiponeTouch.sys
+        run: |
+          bash Windows/ci-build.sh Windows/ChiponeTouch ChiponeTouch
+
+      - name: Build SprdUfs.sys
+        run: |
+          bash Windows/ci-build.sh Windows/SprdUfs SprdUfs
+
+      - name: Build sprdbatt.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdBatt sprdbatt
+
+      - name: Build sprdpwrkey.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdPwrKey sprdpwrkey
+
+      - name: Build sprdaud.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdAudio sprdaud
+
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp Windows/ChiponeTouch/build/ChiponeTouch.sys Windows/ChiponeTouch/ChiponeTouch.inf out/
+          cp Windows/SprdUfs/build/SprdUfs.sys Windows/SprdUfs/SprdUfs.inf out/
+          if [ -f Windows/SprdBatt/build/sprdbatt.sys ]; then
+            cp Windows/SprdBatt/build/sprdbatt.sys Windows/SprdBatt/sprdbatt.inf out/
+          fi
+          if [ -f Windows/SprdPwrKey/build/sprdpwrkey.sys ]; then
+            cp Windows/SprdPwrKey/build/sprdpwrkey.sys Windows/SprdPwrKey/sprdpwrkey.inf out/
+          fi
+          if [ -f Windows/SprdAudio/build/sprdaud.sys ]; then
+            cp Windows/SprdAudio/build/sprdaud.sys Windows/SprdAudio/sprdaud.inf out/
+          fi
+          ls -l out
+
+      - name: Upload for the signing job
+        uses: actions/upload-artifact@v4
+        with:
+          name: drivers-raw
+          path: out/*
+          if-no-files-found: error
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: touch-driver-${{ github.run_number }}
+          name: Windows drivers #${{ github.run_number }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: out/*
+
+  sign:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - name: Download built drivers
+        uses: actions/download-artifact@v4
+        with:
+          name: drivers-raw
+          path: C:\in
+
+      - name: Catalog and test-sign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem C:\in | Format-Table Name, Length
+          foreach ($f in Get-ChildItem C:\in -Filter *.inf) {
+            (Get-Content $f.FullName) | Where-Object { $_ -notmatch '^\s*PnpLockdown' } | ForEach-Object { $_ -replace '^DriverVer=.*', ("DriverVer=" + (Get-Date -Format 'MM/dd/yyyy') + ",1.0.0.$env:GITHUB_RUN_NUMBER") } | Set-Content $f.FullName -Encoding ASCII
+          }
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk | Out-Null
+          curl.exe -fsSL -o C:\wdk\wdkx64.zip "https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.x64/$ver/microsoft.windows.wdk.x64.$ver.nupkg"
+          Expand-Archive -Path C:\wdk\wdkx64.zip -DestinationPath C:\wdk\x64 -Force
+          $inf2cat = Get-ChildItem "C:\wdk\x64" -Recurse -Filter "inf2cat.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          New-Item -ItemType Directory -Force -Path C:\pkg | Out-Null
+          Export-Certificate -Cert $cert -FilePath C:\pkg\m5a_test.cer | Out-Null
+          foreach ($name in @("ChiponeTouch", "SprdUfs", "sprdbatt", "sprdpwrkey", "sprdaud")) {
+            if (-not ((Test-Path "C:\in\$name.inf") -and (Test-Path "C:\in\$name.sys"))) {
+              if ($name -in @("ChiponeTouch", "SprdUfs")) { throw "missing $name" }
+              Write-Host "skipping $name (not built)"
+              continue
+            }
+            $dir = "C:\sign\$name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Copy-Item "C:\in\$name.inf", "C:\in\$name.sys" $dir -Force
+            & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
+            if (-not (Test-Path "$dir\$name.cat")) { throw "Inf2Cat did not produce $name.cat (exit $LASTEXITCODE)" }
+            foreach ($f in @("$dir\$name.sys", "$dir\$name.cat")) {
+              & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $f
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
+            }
+            Copy-Item "$dir\$name.inf", "$dir\$name.sys", "$dir\$name.cat" C:\pkg -Force
+          }
+          Copy-Item Windows\install_m5a_drivers.cmd C:\pkg\
+          Get-ChildItem C:\pkg | Format-Table Name, Length
+
+      - name: Publish signed package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          gh release view m5a-drivers-signed 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete m5a-drivers-signed --yes --cleanup-tag }
+          $ErrorActionPreference = "Stop"
+          $files = Get-ChildItem C:\pkg\* | ForEach-Object { $_.FullName }
+          gh release create m5a-drivers-signed @files --title "M5A Windows drivers, signed package" --notes "Copy all files to one folder in Windows, run install_m5a_drivers.cmd as administrator, reboot."
