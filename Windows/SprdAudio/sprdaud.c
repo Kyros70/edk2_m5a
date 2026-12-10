@@ -119,9 +119,9 @@ static NTSTATUS AudPnp(PDEVICE_OBJECT Dev, PIRP Irp)
         if (NT_SUCCESS(S)) {
             LogVal(L"Started", 1);
             P.QuadPart = (LONGLONG)SMSG_PA;
-            E->Smsg = (PUCHAR)MmMapIoSpaceEx(P, SMSG_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+            E->Smsg = (PUCHAR)MmMapIoSpaceEx(P, SMSG_MAP_SIZE, PAGE_READONLY | PAGE_NOCACHE);
             P.QuadPart = (LONGLONG)PMU_STATUS_PA;
-            E->Pmu = (PUCHAR)MmMapIoSpaceEx(P, 0x10, PAGE_READWRITE | PAGE_NOCACHE);
+            E->Pmu = (PUCHAR)MmMapIoSpaceEx(P, 0x10, PAGE_READONLY | PAGE_NOCACHE);
             LogVal(L"SmsgMapped", E->Smsg != NULL);
             LogVal(L"PmuMapped", E->Pmu != NULL);
             KeInitializeEvent(&E->Stop, NotificationEvent, FALSE);

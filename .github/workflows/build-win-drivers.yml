@@ -62,6 +62,9 @@ jobs:
           fi
           ls -l out
 
+      - name: Release tag
+        run: echo "DRV_TAG=touch-driver-$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Upload for the signing job
         uses: actions/upload-artifact@v4
         with:
@@ -72,8 +75,8 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: touch-driver-${{ github.run_number }}
-          name: Windows drivers #${{ github.run_number }}
+          tag_name: ${{ env.DRV_TAG }}
+          name: Windows drivers ${{ env.DRV_TAG }}
           prerelease: true
           fail_on_unmatched_files: true
           files: out/*
