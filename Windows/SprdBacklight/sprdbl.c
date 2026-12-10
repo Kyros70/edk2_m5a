@@ -1,0 +1,322 @@
+/*
+ * sprdbl.c - Windows brightness slider for the FreeYond M5A (UMS9230).
+ * Standalone WDM function driver on ROOT\SPRDBL. It registers the WMI data blocks that
+ * the Windows brightness UI uses (root\wmi WmiMonitorBrightness and
+ * WmiMonitorBrightnessMethods, GUIDs read from the device) and drives the AON PWM
+ * channel 2 backlight (kernel: pwms 2, scale 1023) directly.
+ * Brightness is 0..100 percent in WMI; percent -> Android level 0..255 -> PWM duty.
+ */
+#include <ntddk.h>
+#include <wmilib.h>
+#include <wmistr.h>
+
+#define PWM_PA        0x643F0040ULL
+#define PWM_MAP_SIZE  0x20
+#define PWM_REG_DUTY  0x08
+#define PWM_DUTY_MASK 0xFFFFUL
+#define LEVEL_COUNT   101
+#define TAG_BL        'lbDS'
+
+/* Android brightness 0..255 -> PWM duty (brightness-levels from ums9230-1h10-overlay.dts). */
+static const USHORT g_Levels[256] = {
+    0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 33, 35, 37, 39,
+    41, 43, 45, 47, 48, 50, 52, 54, 56, 58, 60, 62, 64, 67, 69, 72,
+    74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104,
+    107, 109, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138,
+    140, 142, 144, 147, 149, 151, 154, 156, 158, 160, 162, 164, 166, 168, 170, 172,
+    175, 178, 181, 184, 187, 190, 193, 196, 199, 203, 205, 208, 211, 214, 217, 220,
+    223, 226, 229, 234, 237, 240, 243, 247, 250, 253, 256, 259, 263, 266, 269, 270,
+    274, 277, 280, 283, 287, 290, 294, 297, 300, 303, 307, 310, 314, 318, 325, 329,
+    334, 339, 340, 343, 347, 350, 354, 358, 365, 369, 374, 380, 382, 385, 389, 392,
+    396, 400, 407, 411, 416, 422, 426, 430, 434, 438, 442, 446, 452, 457, 460, 464,
+    470, 474, 480, 486, 492, 498, 504, 508, 512, 516, 522, 527, 532, 536, 540, 545,
+    550, 555, 561, 568, 574, 579, 584, 589, 594, 600, 605, 610, 615, 620, 625, 630,
+    635, 641, 647, 652, 657, 662, 667, 673, 688, 694, 700, 706, 712, 716, 720, 725,
+    730, 735, 740, 746, 752, 758, 764, 770, 776, 782, 790, 798, 803, 810, 817, 825,
+    832, 840, 845, 850, 855, 861, 866, 872, 878, 884, 890, 896, 903, 911, 918, 924,
+};
+
+/* {d43412ac-67f9-4fbb-a081-1752a2c33e84} WmiMonitorBrightness */
+static const GUID g_GuidBrightness = { 0xd43412ac, 0x67f9, 0x4fbb, { 0xa0, 0x81, 0x17, 0x52, 0xa2, 0xc3, 0x3e, 0x84 } };
+/* {479b20b4-5559-46fe-be97-7d222154421f} WmiMonitorBrightnessMethods */
+static const GUID g_GuidMethods = { 0x479b20b4, 0x5559, 0x46fe, { 0xbe, 0x97, 0x7d, 0x22, 0x21, 0x54, 0x42, 0x1f } };
+
+typedef struct _BL_EXT {
+    PDEVICE_OBJECT Fdo;
+    PDEVICE_OBJECT Pdo;
+    PDEVICE_OBJECT Next;
+    PUCHAR         Pwm;
+    ULONG          Percent;
+    WMILIB_CONTEXT Wmi;
+} BL_EXT, *PBL_EXT;
+
+static UNICODE_STRING g_RegPath;
+static WCHAR g_RegBuf[260];
+
+static WMIGUIDREGINFO g_GuidList[2] = {
+    { &g_GuidBrightness, 1, WMIREG_FLAG_INSTANCE_PDO },
+    { &g_GuidMethods,    1, WMIREG_FLAG_INSTANCE_PDO },
+};
+
+static ULONG PwmGetDuty(PBL_EXT E)
+{
+    return READ_REGISTER_ULONG((PULONG)(E->Pwm + PWM_REG_DUTY)) & PWM_DUTY_MASK;
+}
+
+static VOID PwmSetDuty(PBL_EXT E, ULONG Duty)
+{
+    WRITE_REGISTER_ULONG((PULONG)(E->Pwm + PWM_REG_DUTY), Duty & PWM_DUTY_MASK);
+}
+
+static ULONG PercentToDuty(ULONG Pct)
+{
+    if (Pct > 100) Pct = 100;
+    return g_Levels[(Pct * 255) / 100];
+}
+
+static ULONG DutyToPercent(ULONG Duty)
+{
+    ULONG Best = 0, BestDiff = 0xFFFFFFFF, P;
+    for (P = 0; P <= 100; P++) {
+        ULONG D = PercentToDuty(P);
+        ULONG Diff = (D > Duty) ? (D - Duty) : (Duty - D);
+        if (Diff < BestDiff) { BestDiff = Diff; Best = P; }
+    }
+    return Best;
+}
+
+static VOID SetPercent(PBL_EXT E, ULONG Pct)
+{
+    if (Pct > 100) Pct = 100;
+    E->Percent = Pct;
+    if (E->Pwm != NULL) PwmSetDuty(E, PercentToDuty(Pct));
+}
+
+/* ---------- WMI ---------- */
+
+static NTSTATUS BlQueryRegInfo(PDEVICE_OBJECT Dev, PULONG RegFlags, PUNICODE_STRING InstanceName,
+                               PUNICODE_STRING *RegistryPath, PUNICODE_STRING MofResourceName,
+                               PDEVICE_OBJECT *Pdo)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    UNREFERENCED_PARAMETER(InstanceName);
+    UNREFERENCED_PARAMETER(MofResourceName);
+    *RegFlags = WMIREG_FLAG_INSTANCE_PDO;
+    *RegistryPath = &g_RegPath;
+    *Pdo = E->Pdo;
+    return STATUS_SUCCESS;
+}
+
+/* WmiMonitorBrightness data block: UINT8 CurrentBrightness @0, UINT32 Levels @4, UINT8 Level[Levels] @8 */
+#define BRIGHT_BLOCK_SIZE (8 + LEVEL_COUNT)
+
+static NTSTATUS BlQueryDataBlock(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, ULONG InstanceIndex,
+                                 ULONG InstanceCount, PULONG InstanceLengthArray, ULONG BufferAvail,
+                                 PUCHAR Buffer)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    ULONG Size, I;
+    NTSTATUS S = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(InstanceIndex);
+
+    if (InstanceCount != 1) {
+        return WmiCompleteRequest(Dev, Irp, STATUS_WMI_INSTANCE_NOT_FOUND, 0, IO_NO_INCREMENT);
+    }
+    if (GuidIndex == 0) {
+        Size = BRIGHT_BLOCK_SIZE;
+        if (BufferAvail < Size) {
+            return WmiCompleteRequest(Dev, Irp, STATUS_BUFFER_TOO_SMALL, Size, IO_NO_INCREMENT);
+        }
+        RtlZeroMemory(Buffer, Size);
+        Buffer[0] = (UCHAR)E->Percent;
+        *(PULONG)(Buffer + 4) = LEVEL_COUNT;
+        for (I = 0; I < LEVEL_COUNT; I++) Buffer[8 + I] = (UCHAR)I;
+        InstanceLengthArray[0] = Size;
+    } else if (GuidIndex == 1) {
+        Size = 0;
+        InstanceLengthArray[0] = 0;
+    } else {
+        S = STATUS_WMI_GUID_NOT_FOUND;
+        Size = 0;
+    }
+    return WmiCompleteRequest(Dev, Irp, S, Size, IO_NO_INCREMENT);
+}
+
+#pragma pack(push, 1)
+typedef struct _SET_BRIGHT_IN { ULONG Timeout; UCHAR Brightness; } SET_BRIGHT_IN;
+#pragma pack(pop)
+
+static NTSTATUS BlExecuteMethod(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, ULONG InstanceIndex,
+                                ULONG MethodId, ULONG InBufferSize, ULONG OutBufferSize, PUCHAR Buffer)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    NTSTATUS S = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(InstanceIndex);
+    UNREFERENCED_PARAMETER(OutBufferSize);
+
+    if (GuidIndex != 1) {
+        return WmiCompleteRequest(Dev, Irp, STATUS_WMI_GUID_NOT_FOUND, 0, IO_NO_INCREMENT);
+    }
+    /* WmiSetBrightness and WmiSetALSBrightness both take (uint32 Timeout, uint8 Brightness). The
+     * other two methods take 0 or 1 byte, so the input size tells them apart whatever their ids. */
+    if (InBufferSize >= sizeof(SET_BRIGHT_IN)) {
+        SET_BRIGHT_IN *In = (SET_BRIGHT_IN *)Buffer;
+        SetPercent(E, In->Brightness);
+    } else if (MethodId > 8) {
+        S = STATUS_WMI_ITEMID_NOT_FOUND;
+    }
+    return WmiCompleteRequest(Dev, Irp, S, 0, IO_NO_INCREMENT);
+}
+
+/* ---------- PnP / power / system control ---------- */
+
+static NTSTATUS BlCompletionSignal(PDEVICE_OBJECT Dev, PIRP Irp, PVOID Ctx)
+{
+    UNREFERENCED_PARAMETER(Dev);
+    UNREFERENCED_PARAMETER(Irp);
+    KeSetEvent((PKEVENT)Ctx, IO_NO_INCREMENT, FALSE);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static NTSTATUS BlPnp(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS S;
+
+    switch (Sp->MinorFunction) {
+    case IRP_MN_START_DEVICE: {
+        KEVENT Ev;
+        PHYSICAL_ADDRESS P;
+        KeInitializeEvent(&Ev, NotificationEvent, FALSE);
+        IoCopyCurrentIrpStackLocationToNext(Irp);
+        IoSetCompletionRoutine(Irp, BlCompletionSignal, &Ev, TRUE, TRUE, TRUE);
+        S = IoCallDriver(E->Next, Irp);
+        if (S == STATUS_PENDING) {
+            KeWaitForSingleObject(&Ev, Executive, KernelMode, FALSE, NULL);
+            S = Irp->IoStatus.Status;
+        }
+        if (NT_SUCCESS(S)) {
+            P.QuadPart = (LONGLONG)PWM_PA;
+            E->Pwm = (PUCHAR)MmMapIoSpaceEx(P, PWM_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+            if (E->Pwm != NULL) {
+                ULONG D = PwmGetDuty(E);
+                E->Percent = DutyToPercent(D);
+                if (E->Percent == 0) E->Percent = 50;   /* backlight was off at start: show a sane value */
+                IoWMIRegistrationControl(Dev, WMIREG_ACTION_REGISTER);
+            } else {
+                S = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        Irp->IoStatus.Status = S;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return S;
+    }
+    case IRP_MN_REMOVE_DEVICE:
+        IoWMIRegistrationControl(Dev, WMIREG_ACTION_DEREGISTER);
+        if (E->Pwm != NULL) {
+            MmUnmapIoSpace(E->Pwm, PWM_MAP_SIZE);
+            E->Pwm = NULL;
+        }
+        IoSkipCurrentIrpStackLocation(Irp);
+        S = IoCallDriver(E->Next, Irp);
+        IoDetachDevice(E->Next);
+        IoDeleteDevice(Dev);
+        return S;
+    case IRP_MN_STOP_DEVICE:
+    case IRP_MN_SURPRISE_REMOVAL:
+        if (E->Pwm != NULL) {
+            MmUnmapIoSpace(E->Pwm, PWM_MAP_SIZE);
+            E->Pwm = NULL;
+        }
+        break;
+    default:
+        break;
+    }
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(E->Next, Irp);
+}
+
+static NTSTATUS BlPower(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    PoStartNextPowerIrp(Irp);
+    IoSkipCurrentIrpStackLocation(Irp);
+    return PoCallDriver(E->Next, Irp);
+}
+
+static NTSTATUS BlSysCtl(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PBL_EXT E = (PBL_EXT)Dev->DeviceExtension;
+    SYSCTL_IRP_DISPOSITION Disp;
+    NTSTATUS S = WmiSystemControl(&E->Wmi, Dev, Irp, &Disp);
+
+    switch (Disp) {
+    case IrpProcessed:
+        return S;
+    case IrpNotCompleted:
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return S;
+    default:
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(E->Next, Irp);
+    }
+}
+
+static NTSTATUS BlDefault(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    UNREFERENCED_PARAMETER(Dev);
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS BlAddDevice(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
+{
+    PDEVICE_OBJECT Fdo = NULL;
+    PBL_EXT E;
+    NTSTATUS S = IoCreateDevice(Drv, sizeof(BL_EXT), NULL, FILE_DEVICE_UNKNOWN,
+                                FILE_DEVICE_SECURE_OPEN, FALSE, &Fdo);
+    if (!NT_SUCCESS(S)) return S;
+    E = (PBL_EXT)Fdo->DeviceExtension;
+    RtlZeroMemory(E, sizeof(*E));
+    E->Fdo = Fdo;
+    E->Pdo = Pdo;
+    E->Next = IoAttachDeviceToDeviceStack(Fdo, Pdo);
+    if (E->Next == NULL) {
+        IoDeleteDevice(Fdo);
+        return STATUS_DEVICE_REMOVED;
+    }
+    E->Wmi.GuidCount = 2;
+    E->Wmi.GuidList = g_GuidList;
+    E->Wmi.QueryWmiRegInfo = BlQueryRegInfo;
+    E->Wmi.QueryWmiDataBlock = BlQueryDataBlock;
+    E->Wmi.SetWmiDataBlock = NULL;
+    E->Wmi.SetWmiDataItem = NULL;
+    E->Wmi.ExecuteWmiMethod = BlExecuteMethod;
+    E->Wmi.WmiFunctionControl = NULL;
+    Fdo->Flags |= DO_POWER_PAGABLE;
+    Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING Reg)
+{
+    ULONG I;
+    ULONG Len = Reg->Length;
+    if (Len > sizeof(g_RegBuf) - sizeof(WCHAR)) Len = sizeof(g_RegBuf) - sizeof(WCHAR);
+    RtlCopyMemory(g_RegBuf, Reg->Buffer, Len);
+    g_RegBuf[Len / sizeof(WCHAR)] = 0;
+    g_RegPath.Buffer = g_RegBuf;
+    g_RegPath.Length = (USHORT)Len;
+    g_RegPath.MaximumLength = sizeof(g_RegBuf);
+
+    for (I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) DrvObj->MajorFunction[I] = BlDefault;
+    DrvObj->MajorFunction[IRP_MJ_PNP] = BlPnp;
+    DrvObj->MajorFunction[IRP_MJ_POWER] = BlPower;
+    DrvObj->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = BlSysCtl;
+    DrvObj->DriverExtension->AddDevice = BlAddDevice;
+    return STATUS_SUCCESS;
+}

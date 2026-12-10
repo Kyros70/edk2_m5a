@@ -37,6 +37,11 @@ jobs:
         run: |
           bash Windows/ci-build.sh Windows/SprdPwrKey sprdpwrkey
 
+      - name: Build sprdbl.sys
+        continue-on-error: true
+        run: |
+          bash Windows/ci-build.sh Windows/SprdBacklight sprdbl
+
       - name: Collect
         run: |
           mkdir -p out
@@ -49,6 +54,9 @@ jobs:
           fi
           if [ -f Windows/SprdPwrKey/build/sprdpwrkey.sys ]; then
             cp Windows/SprdPwrKey/build/sprdpwrkey.sys Windows/SprdPwrKey/sprdpwrkey.inf out/
+          fi
+          if [ -f Windows/SprdBacklight/build/sprdbl.sys ]; then
+            cp Windows/SprdBacklight/build/sprdbl.sys Windows/SprdBacklight/sprdbl.inf out/
           fi
           cp Windows/install_sprdbatt.cmd out/
           ls -l out
