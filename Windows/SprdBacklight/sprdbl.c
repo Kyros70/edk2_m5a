@@ -69,10 +69,17 @@ static VOID PwmSetDuty(PBL_EXT E, ULONG Duty)
     WRITE_REGISTER_ULONG((PULONG)(E->Pwm + PWM_REG_DUTY), Duty & PWM_DUTY_MASK);
 }
 
+/* The panel looks fully bright from about 50% of the Android table, so the slider 0..100% is
+ * remapped to BL_MIN_PCT..BL_MAX_PCT of the table (slider 100% = what 50% used to be). */
+#define BL_MIN_PCT 5
+#define BL_MAX_PCT 50
+
 static ULONG PercentToDuty(ULONG Pct)
 {
+    ULONG Eff;
     if (Pct > 100) Pct = 100;
-    return g_Levels[(Pct * 255) / 100];
+    Eff = BL_MIN_PCT + (Pct * (BL_MAX_PCT - BL_MIN_PCT)) / 100;
+    return g_Levels[(Eff * 255) / 100];
 }
 
 static ULONG DutyToPercent(ULONG Duty)
