@@ -22,6 +22,8 @@
 #define PWM_MAP_SIZE      0x20
 #define PWM_REG_DUTY      0x08
 #define PWM_DUTY_MASK     0xFFFFUL
+#define PWM_REG_ENABLE    0x18
+#define PWM_ENABLE_BIT    0x1UL
 #define PRESS_LOCKOUT     (5LL * 10000000LL)   /* 5 s in 100 ns units: ignore bounces / double clicks */
 
 /* Android brightness 0..255 -> PWM duty (brightness-levels from ums9230-1h10-overlay.dts). */
@@ -184,6 +186,13 @@ static VOID PwmSetDuty(PDEV_CTX C, ULONG Duty)
     WRITE_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_DUTY), Duty & PWM_DUTY_MASK);
 }
 
+static VOID PwmEnable(PDEV_CTX C, BOOLEAN On)
+{
+    ULONG V = READ_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_ENABLE));
+    if (On) V |= PWM_ENABLE_BIT; else V &= ~PWM_ENABLE_BIT;
+    WRITE_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_ENABLE), V);
+}
+
 static VOID BacklightToggle(PDEV_CTX C)
 {
     if (C->Pwm == NULL) return;
@@ -191,12 +200,16 @@ static VOID BacklightToggle(PDEV_CTX C)
         ULONG D = PwmGetDuty(C);
         if (D != 0) C->SavedDuty = D;
         PwmSetDuty(C, 0);
+        PwmEnable(C, FALSE);
         C->BlOff = TRUE;
     } else {
         PwmSetDuty(C, C->SavedDuty != 0 ? C->SavedDuty : g_Levels[128]);
+        PwmEnable(C, TRUE);
         C->BlOff = FALSE;
     }
     LogVal(L"BacklightOff", C->BlOff ? 1 : 0);
+    LogVal(L"PwmEnableReg", READ_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_ENABLE)));
+    LogVal(L"PwmDutyReg", PwmGetDuty(C));
 }
 
 /* Brightness 0..255 from HKLM\SOFTWARE\SprdPwrKey\Brightness (REG_DWORD), polled. */
@@ -342,7 +355,7 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     case IRP_MN_REMOVE_DEVICE:
         StopWorker(C);
         if (C->Pwm != NULL) {
-            if (C->BlOff) PwmSetDuty(C, C->SavedDuty);   /* never leave the screen dark */
+            if (C->BlOff) { PwmSetDuty(C, C->SavedDuty); PwmEnable(C, TRUE); }   /* never leave the screen dark */
             MmUnmapIoSpace(C->Pwm, PWM_MAP_SIZE);
             C->Pwm = NULL;
         }
