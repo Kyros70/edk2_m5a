@@ -11,11 +11,12 @@
   FLASH_DEFINITION               = Platform/Spreadtrum/ums9230/ums9230.fdf
   DEVICE_DXE_FV_COMPONENTS       = Platform/Infinix/ums9230/x6528/x6528.fdf.inc
   DEFINE USE_CUSTOM_FBDXE          = TRUE
+  DEFINE AB_SLOTS_SUPPORT          = TRUE
 
 !include Platform/Spreadtrum/ums9230/ums9230.dsc
 
 [BuildOptions.common]
-  GCC:*_*_AARCH64_CC_FLAGS = -DLOW_RAM
+  GCC:*_*_AARCH64_CC_FLAGS = -DLOW_RAM -DAB_SLOTS_SUPPORT=1
 
 [PcdsFixedAtBuild.common]
   # RELEASE by default filters everything except DEBUG_ERROR. Keep all levels

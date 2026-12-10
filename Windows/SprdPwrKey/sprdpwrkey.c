@@ -17,6 +17,33 @@
 #define PWR_EIC_BIT       1
 #define LOG_KEY           L"\\Registry\\Machine\\SOFTWARE\\SprdPwrKey"
 
+/* Backlight: AON PWM (0x643f0000) channel 2 (kernel: pwms 2, sprd_backlight, scale 1023). */
+#define PWM_PA            0x643F0040ULL
+#define PWM_MAP_SIZE      0x20
+#define PWM_REG_DUTY      0x08
+#define PWM_DUTY_MASK     0xFFFFUL
+#define PRESS_LOCKOUT     (5LL * 10000000LL)   /* 5 s in 100 ns units: ignore bounces / double clicks */
+
+/* Android brightness 0..255 -> PWM duty (brightness-levels from ums9230-1h10-overlay.dts). */
+static const USHORT g_Levels[256] = {
+    0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18,
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 33, 35, 37, 39,
+    41, 43, 45, 47, 48, 50, 52, 54, 56, 58, 60, 62, 64, 67, 69, 72,
+    74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104,
+    107, 109, 112, 114, 116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 138,
+    140, 142, 144, 147, 149, 151, 154, 156, 158, 160, 162, 164, 166, 168, 170, 172,
+    175, 178, 181, 184, 187, 190, 193, 196, 199, 203, 205, 208, 211, 214, 217, 220,
+    223, 226, 229, 234, 237, 240, 243, 247, 250, 253, 256, 259, 263, 266, 269, 270,
+    274, 277, 280, 283, 287, 290, 294, 297, 300, 303, 307, 310, 314, 318, 325, 329,
+    334, 339, 340, 343, 347, 350, 354, 358, 365, 369, 374, 380, 382, 385, 389, 392,
+    396, 400, 407, 411, 416, 422, 426, 430, 434, 438, 442, 446, 452, 457, 460, 464,
+    470, 474, 480, 486, 492, 498, 504, 508, 512, 516, 522, 527, 532, 536, 540, 545,
+    550, 555, 561, 568, 574, 579, 584, 589, 594, 600, 605, 610, 615, 620, 625, 630,
+    635, 641, 647, 652, 657, 662, 667, 673, 688, 694, 700, 706, 712, 716, 720, 725,
+    730, 735, 740, 746, 752, 758, 764, 770, 776, 782, 790, 798, 803, 810, 817, 825,
+    832, 840, 845, 850, 855, 861, 866, 872, 878, 884, 890, 896, 903, 911, 918, 924,
+};
+
 static const UCHAR g_ReportDesc[] = {
     0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x01,
     0x09, 0x81, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x06,
@@ -39,6 +66,10 @@ typedef struct _KEY_REPORT {
 typedef struct _DEV_CTX {
     PDEVICE_OBJECT Next;
     PUCHAR     Adi;
+    PUCHAR     Pwm;
+    ULONG      SavedDuty;
+    ULONG      Brightness;
+    BOOLEAN    BlOff;
     IO_CSQ     Csq;
     LIST_ENTRY IrpList;
     KSPIN_LOCK IrpLock;
@@ -141,14 +172,59 @@ static VOID Deliver(PDEV_CTX C, UCHAR Bits)
     CompleteRead(Irp, Bits);
 }
 
+/* ---------- backlight ---------- */
+
+static ULONG PwmGetDuty(PDEV_CTX C)
+{
+    return READ_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_DUTY)) & PWM_DUTY_MASK;
+}
+
+static VOID PwmSetDuty(PDEV_CTX C, ULONG Duty)
+{
+    WRITE_REGISTER_ULONG((PULONG)(C->Pwm + PWM_REG_DUTY), Duty & PWM_DUTY_MASK);
+}
+
+static VOID BacklightToggle(PDEV_CTX C)
+{
+    if (C->Pwm == NULL) return;
+    if (!C->BlOff) {
+        ULONG D = PwmGetDuty(C);
+        if (D != 0) C->SavedDuty = D;
+        PwmSetDuty(C, 0);
+        C->BlOff = TRUE;
+    } else {
+        PwmSetDuty(C, C->SavedDuty != 0 ? C->SavedDuty : g_Levels[128]);
+        C->BlOff = FALSE;
+    }
+    LogVal(L"BacklightOff", C->BlOff ? 1 : 0);
+}
+
+/* Brightness 0..255 from HKLM\SOFTWARE\SprdPwrKey\Brightness (REG_DWORD), polled. */
+static VOID BrightnessPoll(PDEV_CTX C)
+{
+    ULONG B = 0xFFFFFFFF;
+    RTL_QUERY_REGISTRY_TABLE Q[2];
+    if (C->Pwm == NULL) return;
+    RtlZeroMemory(Q, sizeof(Q));
+    Q[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Q[0].Name = L"Brightness";
+    Q[0].EntryContext = &B;
+    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Q, NULL, NULL))) return;
+    if (B > 255 || B == C->Brightness) return;
+    C->Brightness = B;
+    C->SavedDuty = g_Levels[B];
+    if (!C->BlOff) PwmSetDuty(C, C->SavedDuty);
+}
+
 /* ---------- poll thread ---------- */
 
 static VOID WorkerThread(PVOID Ctx)
 {
     PDEV_CTX C = (PDEV_CTX)Ctx;
     LARGE_INTEGER T;
-    BOOLEAN Last = FALSE, Cand = FALSE;
+    BOOLEAN Last = FALSE, Cand = FALSE, Ignore = FALSE;
     ULONG Tick = 0, V = 0;
+    ULONGLONG LastAccept = 0;
 
     T.QuadPart = -(LONGLONG)20 * 10000;
     LogVal(L"Stage", 4);
@@ -164,10 +240,21 @@ static VOID WorkerThread(PVOID Ctx)
             LogVal(L"Presses", (ULONG)C->Presses);
             LogVal(L"ReadFails", (ULONG)C->ReadFails);
         }
+        if ((Tick % 25) == 0) BrightnessPoll(C);
         if (Now == Cand && Now != Last) {
             Last = Now;
-            if (Now) C->Presses++;
-            Deliver(C, Now ? 1 : 0);
+            if (Now) {
+                ULONGLONG Nt = KeQueryInterruptTime();
+                if (LastAccept != 0 && (Nt - LastAccept) < (ULONGLONG)PRESS_LOCKOUT) {
+                    Ignore = TRUE;          /* flaky button / double click: drop it */
+                } else {
+                    Ignore = FALSE;
+                    LastAccept = Nt;
+                    C->Presses++;
+                    BacklightToggle(C);
+                }
+            }
+            if (!Ignore) Deliver(C, Now ? 1 : 0);
         }
         Cand = Now;
     }
@@ -228,6 +315,10 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 S = STATUS_INSUFFICIENT_RESOURCES;
             } else {
                 LogVal(L"Stage", 3);
+                P.QuadPart = (LONGLONG)PWM_PA;
+                C->Pwm = (PUCHAR)MmMapIoSpaceEx(P, PWM_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+                C->Brightness = 0xFFFFFFFF;
+                if (C->Pwm != NULL) C->SavedDuty = PwmGetDuty(C);
                 KeResetEvent(&C->Stop);
                 S = PsCreateSystemThread(&Th, THREAD_ALL_ACCESS, NULL, NULL, NULL, WorkerThread, C);
                 if (NT_SUCCESS(S)) {
@@ -237,6 +328,7 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 } else {
                     MmUnmapIoSpace(C->Adi, ADI_MAP_SIZE);
                     C->Adi = NULL;
+                    if (C->Pwm != NULL) { MmUnmapIoSpace(C->Pwm, PWM_MAP_SIZE); C->Pwm = NULL; }
                 }
             }
         }
@@ -249,6 +341,11 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     case IRP_MN_SURPRISE_REMOVAL:
     case IRP_MN_REMOVE_DEVICE:
         StopWorker(C);
+        if (C->Pwm != NULL) {
+            if (C->BlOff) PwmSetDuty(C, C->SavedDuty);   /* never leave the screen dark */
+            MmUnmapIoSpace(C->Pwm, PWM_MAP_SIZE);
+            C->Pwm = NULL;
+        }
         if (C->Adi != NULL) {
             MmUnmapIoSpace(C->Adi, ADI_MAP_SIZE);
             C->Adi = NULL;
