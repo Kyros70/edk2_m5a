@@ -42,7 +42,19 @@ static const GUID g_GuidBrightness = { 0xd43412ac, 0x67f9, 0x4fbb, { 0xa0, 0x81,
 /* {479b20b4-5559-46fe-be97-7d222154421f} WmiMonitorBrightnessMethods */
 static const GUID g_GuidMethods = { 0x479b20b4, 0x5559, 0x46fe, { 0xbe, 0x97, 0x7d, 0x22, 0x21, 0x54, 0x42, 0x1f } };
 
+/* Windows backlight control interface (ntddvdeo.h): the system queries/sets brightness with these IOCTLs
+ * through the brightness device interface and \\.\LCD. Levels are percent (0..100). */
+#define FILE_DEVICE_VIDEO_BL 0x00000023
+#define IOCTL_BL_QUERY_SUPPORTED CTL_CODE(FILE_DEVICE_VIDEO_BL, 0x125, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_BL_QUERY_DISPLAY   CTL_CODE(FILE_DEVICE_VIDEO_BL, 0x126, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_BL_SET_DISPLAY     CTL_CODE(FILE_DEVICE_VIDEO_BL, 0x127, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+/* {FDE5BBA4-B3F9-46FB-BDAA-0728CE3100B4} GUID_DEVINTERFACE_BRIGHTNESS */
+static const GUID g_GuidBrightnessIf = { 0xfde5bba4, 0xb3f9, 0x46fb, { 0xbd, 0xaa, 0x07, 0x28, 0xce, 0x31, 0x00, 0xb4 } };
+
 typedef struct _BL_EXT {
+    UNICODE_STRING IfLink;
+    BOOLEAN        IfOn;
     PDEVICE_OBJECT Fdo;
     PDEVICE_OBJECT Pdo;
     PDEVICE_OBJECT Next;
@@ -52,7 +64,9 @@ typedef struct _BL_EXT {
 } BL_EXT, *PBL_EXT;
 
 #define LOG_KEY L"\\Registry\\Machine\\SOFTWARE\\SprdBl"
-static ULONG g_QueryCalls, g_MethodCalls;
+static ULONG g_QueryCalls, g_MethodCalls, g_IoctlCalls;
+static PVOID g_ExtGlobal;
+static PDEVICE_OBJECT g_CtlDev;
 
 static VOID LogVal(PCWSTR Name, ULONG V)
 {
@@ -194,6 +208,84 @@ static NTSTATUS BlExecuteMethod(PDEVICE_OBJECT Dev, PIRP Irp, ULONG GuidIndex, U
     return WmiCompleteRequest(Dev, Irp, S, 0, IO_NO_INCREMENT);
 }
 
+/* ---------- backlight control IOCTLs (brightness interface and \\.\LCD) ---------- */
+
+static NTSTATUS BlCreateClose(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    UNREFERENCED_PARAMETER(Dev);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS BlIoctl(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PBL_EXT E = (PBL_EXT)g_ExtGlobal;
+    PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Code = Sp->Parameters.DeviceIoControl.IoControlCode;
+    ULONG InLen = Sp->Parameters.DeviceIoControl.InputBufferLength;
+    ULONG OutLen = Sp->Parameters.DeviceIoControl.OutputBufferLength;
+    PUCHAR Buf = (PUCHAR)Irp->AssociatedIrp.SystemBuffer;
+    NTSTATUS S = STATUS_INVALID_DEVICE_REQUEST;
+    ULONG_PTR Info = 0;
+    UNREFERENCED_PARAMETER(Dev);
+
+    LogVal(L"IoctlCalls", ++g_IoctlCalls);
+    LogVal(L"LastIoctl", Code);
+    if (E == NULL || E->Pwm == NULL) {
+        S = STATUS_DEVICE_NOT_READY;
+    } else if (Code == IOCTL_BL_QUERY_SUPPORTED) {
+        ULONG I;
+        if (OutLen < LEVEL_COUNT) {
+            S = STATUS_BUFFER_TOO_SMALL;
+            Info = LEVEL_COUNT;
+        } else {
+            for (I = 0; I < LEVEL_COUNT; I++) Buf[I] = (UCHAR)I;
+            Info = LEVEL_COUNT;
+            S = STATUS_SUCCESS;
+        }
+    } else if (Code == IOCTL_BL_QUERY_DISPLAY) {
+        if (OutLen < 3) {
+            S = STATUS_BUFFER_TOO_SMALL;
+            Info = 3;
+        } else {
+            Buf[0] = 3;                 /* DISPLAYPOLICY_BOTH */
+            Buf[1] = (UCHAR)E->Percent;
+            Buf[2] = (UCHAR)E->Percent;
+            Info = 3;
+            S = STATUS_SUCCESS;
+        }
+    } else if (Code == IOCTL_BL_SET_DISPLAY) {
+        if (InLen < 3) {
+            S = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            UCHAR Policy = Buf[0];
+            UCHAR Val = (Policy & 1) ? Buf[1] : Buf[2];
+            LogVal(L"IoctlSetPolicy", Policy);
+            LogVal(L"IoctlSetPercent", Val);
+            SetPercent(E, Val);
+            S = STATUS_SUCCESS;
+        }
+    }
+    Irp->IoStatus.Status = S;
+    Irp->IoStatus.Information = Info;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return S;
+}
+
+static VOID BlUnload(PDRIVER_OBJECT Drv)
+{
+    UNICODE_STRING Link;
+    UNREFERENCED_PARAMETER(Drv);
+    if (g_CtlDev != NULL) {
+        RtlInitUnicodeString(&Link, L"\\DosDevices\\LCD");
+        IoDeleteSymbolicLink(&Link);
+        IoDeleteDevice(g_CtlDev);
+        g_CtlDev = NULL;
+    }
+}
+
 /* ---------- PnP / power / system control ---------- */
 
 static NTSTATUS BlCompletionSignal(PDEVICE_OBJECT Dev, PIRP Irp, PVOID Ctx)
@@ -230,6 +322,10 @@ static NTSTATUS BlPnp(PDEVICE_OBJECT Dev, PIRP Irp)
                 E->Percent = DutyToPercent(D);
                 if (E->Percent == 0) E->Percent = 50;   /* backlight was off at start: show a sane value */
                 IoWMIRegistrationControl(Dev, WMIREG_ACTION_REGISTER);
+                if (E->IfLink.Buffer != NULL && !E->IfOn) {
+                    if (NT_SUCCESS(IoSetDeviceInterfaceState(&E->IfLink, TRUE))) E->IfOn = TRUE;
+                    LogVal(L"IfOn", E->IfOn ? 1 : 0);
+                }
             } else {
                 S = STATUS_INSUFFICIENT_RESOURCES;
             }
@@ -240,6 +336,15 @@ static NTSTATUS BlPnp(PDEVICE_OBJECT Dev, PIRP Irp)
     }
     case IRP_MN_REMOVE_DEVICE:
         IoWMIRegistrationControl(Dev, WMIREG_ACTION_DEREGISTER);
+        if (E->IfOn) {
+            IoSetDeviceInterfaceState(&E->IfLink, FALSE);
+            E->IfOn = FALSE;
+        }
+        if (E->IfLink.Buffer != NULL) {
+            RtlFreeUnicodeString(&E->IfLink);
+            E->IfLink.Buffer = NULL;
+        }
+        if (g_ExtGlobal == E) g_ExtGlobal = NULL;
         if (E->Pwm != NULL) {
             MmUnmapIoSpace(E->Pwm, PWM_MAP_SIZE);
             E->Pwm = NULL;
@@ -314,6 +419,12 @@ static NTSTATUS BlAddDevice(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
         IoDeleteDevice(Fdo);
         return STATUS_DEVICE_REMOVED;
     }
+    g_ExtGlobal = E;
+    {
+        NTSTATUS Si = IoRegisterDeviceInterface(Pdo, &g_GuidBrightnessIf, NULL, &E->IfLink);
+        LogVal(L"IfRegStatus", (ULONG)Si);
+        if (!NT_SUCCESS(Si)) E->IfLink.Buffer = NULL;
+    }
     E->Wmi.GuidCount = 2;
     E->Wmi.GuidList = g_GuidList;
     E->Wmi.QueryWmiRegInfo = BlQueryRegInfo;
@@ -341,6 +452,30 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING Reg)
     RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, LOG_KEY);
     LogVal(L"DriverLoaded", 1);
     for (I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) DrvObj->MajorFunction[I] = BlDefault;
+    DrvObj->MajorFunction[IRP_MJ_CREATE] = BlCreateClose;
+    DrvObj->MajorFunction[IRP_MJ_CLOSE] = BlCreateClose;
+    DrvObj->MajorFunction[IRP_MJ_CLEANUP] = BlCreateClose;
+    DrvObj->MajorFunction[IRP_MJ_DEVICE_CONTROL] = BlIoctl;
+    DrvObj->DriverUnload = BlUnload;
+    {
+        UNICODE_STRING Nm, Lk;
+        NTSTATUS Sc;
+        RtlInitUnicodeString(&Nm, L"\\Device\\SprdLcd");
+        RtlInitUnicodeString(&Lk, L"\\DosDevices\\LCD");
+        Sc = IoCreateDevice(DrvObj, 0, &Nm, FILE_DEVICE_VIDEO_BL, 0, FALSE, &g_CtlDev);
+        if (NT_SUCCESS(Sc)) {
+            Sc = IoCreateSymbolicLink(&Lk, &Nm);
+            if (!NT_SUCCESS(Sc)) {
+                IoDeleteDevice(g_CtlDev);
+                g_CtlDev = NULL;
+            } else {
+                g_CtlDev->Flags &= ~DO_DEVICE_INITIALIZING;
+            }
+        } else {
+            g_CtlDev = NULL;
+        }
+        LogVal(L"LcdLinkStatus", (ULONG)Sc);
+    }
     DrvObj->MajorFunction[IRP_MJ_PNP] = BlPnp;
     DrvObj->MajorFunction[IRP_MJ_POWER] = BlPower;
     DrvObj->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = BlSysCtl;
