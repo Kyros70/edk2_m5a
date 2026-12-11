@@ -120,6 +120,13 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "signtool failed for $f" }
             }
             Copy-Item "$dir\$name.inf", "$dir\$name.sys", "$dir\$name.cat" C:\pkg -Force
+            $scripts = @{ sprdbatt = "install_sprdbatt_signed.cmd"; sprdpwrkey = "install_sprdpwrkey.cmd" }
+            if ($scripts.ContainsKey($name)) {
+              $one = "C:\one\$name"
+              New-Item -ItemType Directory -Force -Path $one | Out-Null
+              Copy-Item "$dir\$name.inf", "$dir\$name.sys", "$dir\$name.cat", C:\pkg\m5a_test.cer $one -Force
+              Copy-Item "Windows\$($scripts[$name])" $one -Force
+            }
           }
           Copy-Item Windows\install_m5a_drivers.cmd C:\pkg\
           Get-ChildItem C:\pkg | Format-Table Name, Length
@@ -135,3 +142,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           $files = Get-ChildItem C:\pkg\* | ForEach-Object { $_.FullName }
           gh release create m5a-drivers-signed @files --title "M5A Windows drivers, signed package" --notes "Copy all files to one folder in Windows, run install_m5a_drivers.cmd as administrator, reboot."
+          foreach ($name in @("sprdbatt", "sprdpwrkey")) {
+            $one = "C:\one\$name"
+            if (-not (Test-Path $one)) { Write-Host "no $name package, skipped"; continue }
+            $tag = "$name-signed"
+            $script = if ($name -eq "sprdbatt") { "install_sprdbatt_signed.cmd" } else { "install_sprdpwrkey.cmd" }
+            $ErrorActionPreference = "Continue"
+            gh release view $tag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
+            $ErrorActionPreference = "Stop"
+            $files = Get-ChildItem "$one\*" | ForEach-Object { $_.FullName }
+            gh release create $tag @files --title "$name signed package (M5A)" --notes "Copy all files to one folder in Windows, run $script as administrator, reboot."
+          }
