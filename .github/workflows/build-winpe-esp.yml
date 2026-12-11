@@ -3,6 +3,15 @@ name: Build WinPE ARM64 ESP image
 on:
   workflow_dispatch:
     inputs:
+      search:
+        description: UUP dump search string
+        default: "19045 arm64"
+      uuid:
+        description: UUP dump build id (empty = newest match of search)
+        default: ""
+      lang:
+        description: Language
+        default: "en-us"
       esp_mb:
         description: ESP image size in MiB (must fit the winesp partition)
         default: "1000"
@@ -16,91 +25,14 @@ on:
         description: Inject the ChiponeTouch driver (false = skip it, to test if it hangs the phone)
         default: "true"
       wim_index:
-        description: boot.wim index to keep (ADK WinPE has a single image, index 1)
-        default: "1"
+        description: boot.wim index to keep (1 = WinPE, 2 = Setup)
+        default: "2"
       hands_free:
         description: Run the shell and installer (no Setup UI). Works with index 1 or 2
         default: "true"
 
 jobs:
-  adk:
-    # Windows 11 WinPE (arm64) from the Windows ADK, same source as Seuj09/edk2-sprd winpe-arm64.yml.
-    # No uupdump needed.
-    runs-on: windows-latest
-    steps:
-      - name: Download Windows 11 22H2 ADK and WinPE add-on
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path C:\adk | Out-Null
-          curl.exe -fsSL -o C:\adk\adksetup.exe "https://go.microsoft.com/fwlink/?linkid=2196127"
-          curl.exe -fsSL -o C:\adk\adkwinpesetup.exe "https://go.microsoft.com/fwlink/?linkid=2196224"
-
-      - name: Install Deployment Tools and WinPE add-on
-        shell: pwsh
-        run: |
-          $p1 = Start-Process -FilePath C:\adk\adksetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.DeploymentTools" -Wait -PassThru
-          if ($p1.ExitCode -ne 0 -and $p1.ExitCode -ne 3010) { exit $p1.ExitCode }
-          $p2 = Start-Process -FilePath C:\adk\adkwinpesetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.WindowsPreinstallationEnvironment" -Wait -PassThru
-          if ($p2.ExitCode -ne 0 -and $p2.ExitCode -ne 3010) { exit $p2.ExitCode }
-
-      - name: Stage WinPE media and build the BCD
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $winpeRoot = "C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment\arm64"
-          $out = "C:\adkmedia"
-          New-Item -ItemType Directory -Force -Path "$out\Media" | Out-Null
-          Copy-Item "$winpeRoot\Media\*" "$out\Media\" -Recurse -Force
-          Copy-Item "$winpeRoot\en-us\winpe.wim" "$out\winpe.wim" -Force
-          attrib -R "$out\winpe.wim"
-          $m = "$out\Media"
-          New-Item -ItemType Directory -Force -Path "$m\EFI\Boot", "$m\EFI\Microsoft\Boot" | Out-Null
-          Copy-Item "$m\EFI\Boot\bootaa64.efi" "$m\EFI\Microsoft\Boot\bootmgfw.efi" -Force
-
-          # clean ARM64 UEFI BCD store (same as Seuj09's winpe-arm64.yml)
-          $bcd = "$m\EFI\Microsoft\Boot\BCD"
-          if (Test-Path $bcd) { Remove-Item $bcd -Force }
-          bcdedit /createstore $bcd
-          bcdedit /store $bcd /create '{bootmgr}' /d "Windows Boot Manager"
-          bcdedit /store $bcd /set '{bootmgr}' device boot
-          bcdedit /store $bcd /set '{bootmgr}' path \EFI\Boot\bootaa64.efi
-          bcdedit /store $bcd /set '{bootmgr}' locale en-US
-          bcdedit /store $bcd /set '{bootmgr}' timeout 3
-          bcdedit /store $bcd /set '{bootmgr}' displaybootmenu no
-          bcdedit /store $bcd /set '{bootmgr}' nointegritychecks on
-          bcdedit /store $bcd /set '{bootmgr}' testsigning on
-          bcdedit /store $bcd /create '{ramdiskoptions}' /d "Ramdisk Options"
-          bcdedit /store $bcd /set '{ramdiskoptions}' ramdisksdidevice boot
-          bcdedit /store $bcd /set '{ramdiskoptions}' ramdisksdipath \boot\boot.sdi
-          $o = bcdedit /store $bcd /create /d "WinPE ARM64 (M5A)" /application osloader
-          $guid = ($o | Select-String -Pattern '\{[0-9a-fA-F-]+\}').Matches[0].Value
-          bcdedit /store $bcd /set $guid device "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
-          bcdedit /store $bcd /set $guid osdevice "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
-          bcdedit /store $bcd /set $guid path \windows\system32\boot\winload.efi
-          bcdedit /store $bcd /set $guid systemroot \windows
-          bcdedit /store $bcd /set $guid locale en-US
-          bcdedit /store $bcd /set $guid winpe yes
-          bcdedit /store $bcd /set $guid detecthal yes
-          if ("${{ inputs.numproc }}" -ne "0") { bcdedit /store $bcd /set $guid numproc ${{ inputs.numproc }} }
-          bcdedit /store $bcd /set $guid testsigning on
-          bcdedit /store $bcd /set $guid nointegritychecks on
-          bcdedit /store $bcd /set $guid bootstatuspolicy IgnoreAllFailures
-          bcdedit /store $bcd /set $guid recoveryenabled no
-          bcdedit /store $bcd /set $guid highestmode yes
-          bcdedit /store $bcd /set $guid graphicsmodedisabled no
-          bcdedit /store $bcd /set $guid sos yes
-          bcdedit /store $bcd /set '{bootmgr}' default $guid
-          bcdedit /store $bcd /set '{bootmgr}' displayorder $guid
-          Get-ChildItem -Recurse $m | Select-Object -First 40 FullName, Length | Format-Table -AutoSize
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: adk-media
-          retention-days: 1
-          path: C:\adkmedia
-
   build:
-    needs: adk
     runs-on: namespace-profile-edk
     permissions:
       contents: write
@@ -110,18 +42,37 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y aria2 cabextract wimtools chntpw genisoimage mtools dosfstools xz-utils jq curl p7zip-full python3-hivex
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: adk-media
-          path: adk
-
-      - name: Lay out the boot files like the old ISO
+      - name: Pick UUP build
+        id: pick
         run: |
-          mkdir -p iso/sources
-          cp -r adk/Media/EFI iso/efi
-          [ -d adk/Media/Boot ] && cp -r adk/Media/Boot iso/boot
-          cp adk/winpe.wim iso/sources/boot.wim
-          find iso -maxdepth 3 | head -40
+          UUID="${{ inputs.uuid }}"
+          if [ -z "$UUID" ]; then
+            curl -fsSL "https://api.uupdump.net/listid.php?search=$(echo '${{ inputs.search }}' | sed 's/ /+/g')&sortByDate=1" -o list.json
+            jq -r '.response.builds[] | "\(.uuid) \(.arch) \(.title)"' list.json | head -20
+            UUID=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].uuid' list.json)
+            TITLE=$(jq -r '[.response.builds[] | select(.arch=="arm64")][0].title' list.json)
+          fi
+          test -n "$UUID" && [ "$UUID" != "null" ]
+          echo "uuid=$UUID" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE:-$UUID}" >> "$GITHUB_OUTPUT"
+
+      - name: Download UUP package and build ISO
+        run: |
+          mkdir uup && cd uup
+          curl -fsSL -o pack.zip "https://uupdump.net/get.php?id=${{ steps.pick.outputs.uuid }}&pack=${{ inputs.lang }}&edition=professional&autodl=2"
+          unzip -q pack.zip
+          chmod +x uup_download_linux.sh
+          ./uup_download_linux.sh
+          ISO=$(find . -maxdepth 2 -iname '*.iso' | head -1)
+          test -n "$ISO"
+          mv "$ISO" ../uup.iso
+          ls -la ../uup.iso
+
+      - name: Extract boot files
+        run: |
+          mkdir iso
+          7z x -oiso uup.iso 'efi' 'boot' 'sources/boot.wim' 'bootmgr' 'bootmgr.efi' > /dev/null
+          ls -la iso iso/sources
           wimlib-imagex info iso/sources/boot.wim
 
       - name: Trim boot.wim
