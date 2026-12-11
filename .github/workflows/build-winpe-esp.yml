@@ -5,7 +5,7 @@ on:
     inputs:
       search:
         description: UUP dump search string
-        default: "19045 arm64"
+        default: "22631 arm64"
       uuid:
         description: UUP dump build id (empty = newest match of search)
         default: ""
