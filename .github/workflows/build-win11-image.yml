@@ -197,6 +197,18 @@ jobs:
           reg unload HKLM\W11_SW
           if ($LASTEXITCODE -ne 0) { throw "reg unload SOFTWARE failed" }
 
+          $m5a = "$mnt\M5A"
+          New-Item -ItemType Directory -Force -Path $m5a | Out-Null
+          Copy-Item "tools\windows\default_8cores.ps1" "$m5a\default_8cores.ps1" -Force
+          $def8 = @(
+            "@echo off",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command ""Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ""%~dp0default_8cores.ps1"" -Pause' -Verb RunAs"""
+          )
+          Set-Content -Path "$m5a\default_8cores.cmd" -Value ($def8 -join "`r`n") -Encoding ASCII
+          $pubdesk = "$mnt\Users\Public\Desktop"
+          New-Item -ItemType Directory -Force -Path $pubdesk | Out-Null
+          Copy-Item "$m5a\default_8cores.cmd" "$pubdesk\8 cores default.cmd" -Force
+
           $panther = "$mnt\Windows\Panther"
           New-Item -ItemType Directory -Force -Path $panther | Out-Null
           $unattend = @'
