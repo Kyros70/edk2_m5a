@@ -41,11 +41,6 @@ jobs:
         run: |
           bash Windows/ci-build.sh Windows/SprdPwrKey sprdpwrkey
 
-      - name: Build sprdaud.sys
-        continue-on-error: true
-        run: |
-          bash Windows/ci-build.sh Windows/SprdAudio sprdaud
-
       - name: Collect
         run: |
           mkdir -p out
@@ -56,9 +51,6 @@ jobs:
           fi
           if [ -f Windows/SprdPwrKey/build/sprdpwrkey.sys ]; then
             cp Windows/SprdPwrKey/build/sprdpwrkey.sys Windows/SprdPwrKey/sprdpwrkey.inf out/
-          fi
-          if [ -f Windows/SprdAudio/build/sprdaud.sys ]; then
-            cp Windows/SprdAudio/build/sprdaud.sys Windows/SprdAudio/sprdaud.inf out/
           fi
           ls -l out
 
@@ -112,7 +104,7 @@ jobs:
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=M5A WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
           New-Item -ItemType Directory -Force -Path C:\pkg | Out-Null
           Export-Certificate -Cert $cert -FilePath C:\pkg\m5a_test.cer | Out-Null
-          foreach ($name in @("ChiponeTouch", "SprdUfs", "sprdbatt", "sprdpwrkey", "sprdaud")) {
+          foreach ($name in @("ChiponeTouch", "SprdUfs", "sprdbatt", "sprdpwrkey")) {
             if (-not ((Test-Path "C:\in\$name.inf") -and (Test-Path "C:\in\$name.sys"))) {
               if ($name -in @("ChiponeTouch", "SprdUfs")) { throw "missing $name" }
               Write-Host "skipping $name (not built)"
