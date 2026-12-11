@@ -175,7 +175,7 @@ jobs:
                     -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
           Export-PfxCertificate -Cert $cert -FilePath C:\t.pfx -Password (ConvertTo-SecureString $pw -Force -AsPlainText) | Out-Null
           Export-Certificate -Cert $cert -FilePath pkg\m5a-gpu-test.cer | Out-Null
-          $bins = Get-ChildItem $drv -Include *.dll, *.sys | ForEach-Object { $_.FullName }
+          $bins = Get-ChildItem "$drv\*" -Include *.dll, *.sys | ForEach-Object { $_.FullName }
           & $st sign /fd sha256 /f C:\t.pfx /p $pw @bins
           if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
           & $i2c /driver:"$((Resolve-Path $drv).Path)" /os:10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64
