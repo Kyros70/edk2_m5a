@@ -6,18 +6,18 @@
 
 #include "sprdbatt.h"
 
-/* 21-point OCV-to-capacity curve from the M5A device tree (battery/ocv-capacity-table-0). Driver by Seuj09/edk2-sprd (X6525), values adapted */
+/* 21-point OCV-to-capacity curve, M5A device tree battery/ocv-capacity-table-0 at 25C (read from the running Android DT). Driver by Seuj09/edk2-sprd (X6525), values adapted */
 typedef struct _OCV_POINT {
     ULONG Mv;
     ULONG Pct;
 } OCV_POINT;
 
 static const OCV_POINT gX6525OcvTable[] = {
-    { 4380, 100 }, { 4312,  95 }, { 4248,  90 }, { 4187,  85 },
-    { 4133,  80 }, { 4079,  75 }, { 4027,  70 }, { 3980,  65 },
-    { 3939,  60 }, { 3900,  55 }, { 3844,  50 }, { 3819,  45 },
-    { 3800,  40 }, { 3786,  35 }, { 3780,  30 }, { 3772,  25 },
-    { 3755,  20 }, { 3735,  15 }, { 3693,  10 }, { 3678,   5 },
+    { 4370, 100 }, { 4331,  95 }, { 4275,  90 }, { 4218,  85 },
+    { 4162,  80 }, { 4109,  75 }, { 4063,  70 }, { 3999,  65 },
+    { 3961,  60 }, { 3907,  55 }, { 3862,  50 }, { 3836,  45 },
+    { 3814,  40 }, { 3797,  35 }, { 3781,  30 }, { 3765,  25 },
+    { 3726,  20 }, { 3699,  15 }, { 3670,  10 }, { 3579,   5 },
     { 3400,   0 }
 };
 
