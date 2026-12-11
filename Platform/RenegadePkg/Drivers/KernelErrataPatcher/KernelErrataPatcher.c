@@ -187,9 +187,21 @@ VOID KernelErrataPatcherApplyPsciLowStubLimitPatches(
         Base, Size, "00 00 82 D2 01 00 80 D2 02 00 80 92 03 00 80 D2");
   }
 
+  UINTN PatchInsn = 2;
+  if (PatternMatch == 0) {
+    // Windows 10 19045 ARM64 orders the arguments differently (MOVZ X1 comes before
+    // MOVZ X0, and W5/W4 are set after X3):
+    //   MOVZ X0,#0x1000 / ORR X2,...(128TB) / MOVZ X3,#0 / MOV W5,#0x80000000 / MOV W4,#4
+    // so the X2 instruction is the second one of this sequence.
+    PatternMatch = FindPattern(
+        Base, Size,
+        "00 00 82 D2 E2 BB 40 B2 03 00 80 D2 05 00 B0 52 84 00 80 52");
+    PatchInsn = 1;
+  }
+
   if (PatternMatch != 0) {
     EFI_PHYSICAL_ADDRESS PatchAddr =
-        PatternMatch + ARM64_TOTAL_INSTRUCTION_LENGTH(2);
+        PatternMatch + ARM64_TOTAL_INSTRUCTION_LENGTH(PatchInsn);
 
     if (IsInFirmwareContext) {
       FirmwarePrint(
