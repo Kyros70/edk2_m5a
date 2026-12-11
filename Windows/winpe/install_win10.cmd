@@ -29,6 +29,30 @@ if errorlevel 1 (
   echo ERROR: dism /Apply-Image failed
   goto fail
 )
+rem --- strip drivers that were baked into already-downloaded swm files (not fatal if this step fails) ---
+set "REMOVE=sprdaud.inf sprdbatt.inf sprdpwrkey.inf"
+echo Removing %REMOVE% from the applied image ...
+set "DRVLIST=X:\m5a_drivers.txt"
+dism /Image:%WINDRV%\ /Get-Drivers /All > "%DRVLIST%" 2>&1
+set "PUB="
+for /f "usebackq tokens=1,* delims=:" %%a in ("%DRVLIST%") do (
+  set "K=%%a"
+  set "K=!K: =!"
+  set "V=%%b"
+  if /i "!K!"=="PublishedName" (
+    set "PUB=!V!"
+    set "PUB=!PUB: =!"
+  )
+  if /i "!K!"=="OriginalFileName" (
+    for %%n in (%REMOVE%) do if /i not "!V:\%%n=!"=="!V!" (
+      echo Removing !PUB! for %%n
+      dism /Image:%WINDRV%\ /Remove-Driver /Driver:!PUB!
+    )
+  )
+)
+echo Drivers still in the image from Sprd (should be SprdUfs and ChiponeTouch only):
+dism /Image:%WINDRV%\ /Get-Drivers /All | find /i "sprd"
+dism /Image:%WINDRV%\ /Get-Drivers /All | find /i "chipone"
 echo Writing boot files to the ESP ...
 bcdboot %WINDRV%\Windows /s %ESPDRV% /f UEFI
 if errorlevel 1 (
