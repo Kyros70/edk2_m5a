@@ -600,13 +600,19 @@ static NTSTATUS MapHw(PDEV_CTX C)
     return STATUS_SUCCESS;
 }
 
+NTKERNELAPI ULONG ExSetTimerResolution(ULONG DesiredTime, BOOLEAN SetResolution);
+
 static VOID WorkerThread(PVOID Ctx)
 {
     PDEV_CTX C = (PDEV_CTX)Ctx;
     LARGE_INTEGER T;
     ULONG Tick = 0;
+    ULONG Burst = 0;
+    BOOLEAN Hot = FALSE;
 
-    T.QuadPart = -(LONGLONG)10 * 10000;   /* 10 ms */
+    T.QuadPart = -(LONGLONG)2 * 10000;   /* 2 ms */
+    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY + 2);
+    ExSetTimerResolution(10000, TRUE);
     LogVal(L"Stage", 4);
     SpiHwInit(C);
     GpioDirIn(C, GPIO_TP_IRQ);
@@ -623,8 +629,14 @@ static VOID WorkerThread(PVOID Ctx)
     }
     LogVal(L"Stage", 5);
 
-    while (KeWaitForSingleObject(&C->Stop, Executive, KernelMode, FALSE, &T) == STATUS_TIMEOUT) {
-        if ((++Tick % 100) == 0) {
+    for (;;) {
+        if (!Hot) {
+            if (KeWaitForSingleObject(&C->Stop, Executive, KernelMode, FALSE, &T) != STATUS_TIMEOUT) {
+                break;
+            }
+        }
+        Hot = FALSE;
+        if ((++Tick % 500) == 0) {
             LogVal(L"Frames", (ULONG)C->Frames);
             LogVal(L"Fails", (ULONG)C->Fails);
             LogVal(L"Reports", (ULONG)C->Reports);
@@ -661,7 +673,13 @@ static VOID WorkerThread(PVOID Ctx)
             if (Num > MAX_TOUCH) { Num = MAX_TOUCH; }
             SubmitReport(C, Num);
         }
+        if (!GpioGet(C, GPIO_TP_IRQ) && ++Burst < 16) {
+            Hot = TRUE;
+        } else {
+            Burst = 0;
+        }
     }
+    ExSetTimerResolution(10000, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
