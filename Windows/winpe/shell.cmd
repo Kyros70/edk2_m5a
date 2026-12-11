@@ -23,6 +23,10 @@ echo assign letter=S noerr
 if defined WINVOL (
 echo select volume %WINVOL%
 echo assign letter=W noerr
+) else (
+echo select disk 0
+echo select partition 71
+echo assign letter=W noerr
 )
 ) > X:\assign.txt
 diskpart /s X:\assign.txt > X:\assign.out
