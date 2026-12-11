@@ -19,6 +19,9 @@ on:
       numproc:
         description: BCD numproc for the installed Windows (1 = safe, 6 = the six A55 cores)
         default: "1"
+      extra_drivers:
+        description: Also inject sprdbatt and sprdpwrkey (false = UFS and touch only, for bisecting BSODs)
+        default: "false"
       release_tag:
         description: Release tag for the split image
         default: "win11-arm64-m5a"
@@ -168,7 +171,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Add-Driver SprdUfs failed" }
           dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\ChiponeTouch\ChiponeTouch.inf" /ForceUnsigned
           if ($LASTEXITCODE -ne 0) { throw "Add-Driver ChiponeTouch failed" }
-          foreach ($name in @("sprdbatt", "sprdpwrkey")) {
+          $extra = @()
+          if ("${{ inputs.extra_drivers }}" -eq "true") { $extra = @("sprdbatt", "sprdpwrkey") }
+          foreach ($name in $extra) {
             $inf = "C:\drv_out\$name\$name.inf"
             if (Test-Path $inf) {
               dism /Image:"$mnt" /Add-Driver /Driver:"$inf" /ForceUnsigned
