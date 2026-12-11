@@ -6,6 +6,7 @@ set ESPVOL=
 set WINVOL=
 for /f "tokens=2" %%v in ('find /i "WINESP" X:\lv.out') do set ESPVOL=%%v
 for /f "tokens=2" %%v in ('find /i "WINDOWS" X:\lv.out') do set WINVOL=%%v
+for /f "tokens=2" %%v in ('find /i "WINOS" X:\lv.out') do set WINVOL=%%v
 (
 echo select volume S
 echo remove letter=S noerr
