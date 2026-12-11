@@ -178,6 +178,7 @@ SprdBattSampleHardware(
     ULONG voltMv;
     LONG  curMa;
     LONG  ocvSigned;
+    LONG  rMohm;
     ULONG ocvMv;
     ULONG rawPct;
     ULONG finalPct;
@@ -226,7 +227,15 @@ SprdBattSampleHardware(
     }
 
     /* IR-compensated Open Circuit Voltage */
-    ocvSigned = (LONG)voltMv - (curMa * X6525_INTERNAL_RESISTANCE_MOHM) / 1000;
+    /* Effective resistance rises as the cell empties (DT: 100 mOhm at 25C, but measured on the M5A at ~23C: 3523 mV at -643 mA vs 3687 mV relaxed at 13% means ~250 mOhm near 3.6 V). Ramp 140 mOhm at >=3800 mV up to 250 mOhm at <=3600 mV. Empirical, from one data set. */
+    if (voltMv >= 3800U) {
+        rMohm = 140;
+    } else if (voltMv <= 3600U) {
+        rMohm = 250;
+    } else {
+        rMohm = 250 - (LONG)((voltMv - 3600U) * 110U / 200U);
+    }
+    ocvSigned = (LONG)voltMv - (curMa * rMohm) / 1000;
     if (ocvSigned < 3000) {
         ocvMv = 3000;
     } else if (ocvSigned > 4500) {
