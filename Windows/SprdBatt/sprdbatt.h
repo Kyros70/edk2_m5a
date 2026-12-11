@@ -89,6 +89,7 @@ typedef struct _SPRD_BATT_EXT {
     FAST_MUTEX          StateLock;
     BOOLEAN             HasSmoothPct;
     ULONG               SmoothPct;
+    ULONGLONG           LastPctMoveMs;
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;

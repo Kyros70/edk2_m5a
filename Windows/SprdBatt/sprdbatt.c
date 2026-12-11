@@ -246,17 +246,23 @@ SprdBattSampleHardware(
 
     rawPct = SprdOcvToPercent(ocvMv);
 
-    /* Gently slew-rate limit percentage changes (+/-2% per poll) to avoid UI jitter */
+    /* Direction-aware smoothing: while discharging the percentage may only fall (1% per 20 s), a rise is allowed at 1% per 60 s to correct a low first sample; while charging the reverse. Load spikes no longer move it back and forth. */
     ExAcquireFastMutex(&DevExt->StateLock);
-    if (!DevExt->HasSmoothPct) {
-        DevExt->SmoothPct = rawPct;
-        DevExt->HasSmoothPct = TRUE;
-    } else if (rawPct > DevExt->SmoothPct) {
-        ULONG diff = rawPct - DevExt->SmoothPct;
-        DevExt->SmoothPct += (diff > 2U) ? 2U : diff;
-    } else if (rawPct < DevExt->SmoothPct) {
-        ULONG diff = DevExt->SmoothPct - rawPct;
-        DevExt->SmoothPct -= (diff > 2U) ? 2U : diff;
+    {
+        ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
+        BOOLEAN toward = vbus ? (rawPct > DevExt->SmoothPct) : (rawPct < DevExt->SmoothPct);
+        BOOLEAN against = vbus ? (rawPct < DevExt->SmoothPct) : (rawPct > DevExt->SmoothPct);
+        if (!DevExt->HasSmoothPct) {
+            DevExt->SmoothPct = rawPct;
+            DevExt->HasSmoothPct = TRUE;
+            DevExt->LastPctMoveMs = nowMs;
+        } else if (toward && nowMs - DevExt->LastPctMoveMs >= 20000ULL) {
+            DevExt->SmoothPct += vbus ? 1U : (ULONG)-1;
+            DevExt->LastPctMoveMs = nowMs;
+        } else if (against && nowMs - DevExt->LastPctMoveMs >= 60000ULL) {
+            DevExt->SmoothPct += vbus ? (ULONG)-1 : 1U;
+            DevExt->LastPctMoveMs = nowMs;
+        }
     }
     finalPct = DevExt->SmoothPct;
 
