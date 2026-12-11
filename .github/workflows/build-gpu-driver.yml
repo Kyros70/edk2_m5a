@@ -1,0 +1,204 @@
+name: Build and sign GPU driver (Mali-G57 WDDM, ARM64)
+
+# KMD: Windows/MaliWddm (Seuj09/wddm-mali-g57, ported to the M5A: PWM backlight 0..255, 60 Hz panel timing).
+# UMD: Mesa Panfrost DLLs, device independent, taken from the newest Mesa build of Seuj09/wddm-mali-g57.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_run:
+        description: Mesa run id of Seuj09/wddm-mali-g57 to take the UMD from (empty = newest good run)
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  WDK_VERSION: '10.0.26100.0'
+  UMD_REPO: Seuj09/wddm-mali-g57
+
+jobs:
+  kmd:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Build maliwddm.sys
+        shell: pwsh
+        run: |
+          msbuild Windows\MaliWddm\drivers\maliwddm\maliwddm.vcxproj `
+            /p:Configuration=Release /p:Platform=ARM64 `
+            /p:WindowsTargetPlatformVersion=$env:WDK_VERSION `
+            /p:SignMode=Off /p:EnableInf2cat=false /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed" }
+          $out = "kmd\maliwddm"
+          New-Item -ItemType Directory -Force -Path $out, kmd\symbols | Out-Null
+          Get-ChildItem Windows\MaliWddm\drivers\maliwddm -Recurse -Include "maliwddm.sys","maliwddm.inf" |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } | Copy-Item -Destination $out -Force
+          Get-ChildItem Windows\MaliWddm\drivers\maliwddm -Recurse -Include "maliwddm.pdb" |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } | Copy-Item -Destination kmd\symbols -Force
+          Copy-Item Windows\MaliWddm\drivers\maliwddm\maliwddm.man $out
+          if (-not (Test-Path "$out\maliwddm.sys")) { throw "no maliwddm.sys came out of the build" }
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maliwddm-kmd
+          path: kmd/
+          if-no-files-found: error
+
+  umd:
+    runs-on: ubuntu-24.04
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      sha: ${{ steps.find.outputs.sha }}
+    steps:
+      - name: Find the Mesa build
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_RUN: ${{ inputs.mesa_run }}
+        run: |
+          set -e
+          if [ -n "$IN_RUN" ]; then
+            sha=$(gh api "repos/$UMD_REPO/actions/runs/$IN_RUN" --jq .head_sha)
+            echo "run_id=$IN_RUN" >> "$GITHUB_OUTPUT"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/$UMD_REPO/actions/workflows/mesa.yml/runs?per_page=50&status=completed" \
+            --jq '.workflow_runs[] | [.id, .head_sha] | @tsv' > runs.tsv
+          while IFS=$'\t' read -r id sha; do
+            n=$(gh api "repos/$UMD_REPO/actions/runs/$id/artifacts?name=maligl-arm64x" \
+                  --jq '[.artifacts[] | select(.expired | not)] | length' < /dev/null)
+            if [ "$n" -gt 0 ]; then
+              echo "Mesa run $id ($sha)"
+              echo "run_id=$id" >> "$GITHUB_OUTPUT"
+              echo "sha=$sha" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < runs.tsv
+          echo "::error::no Mesa run with a UMD build in $UMD_REPO"
+          exit 1
+
+  package:
+    needs: [kmd, umd]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: maliwddm-kmd
+          path: kmd
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-d3d10umd-panfrost-arm64
+          path: umd
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: maliumd-arm64x
+          path: a64x
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-d3d10umd-panfrost-x86
+          path: x86
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: maligl-arm64x
+          path: gl
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-wgl-panfrost-x86
+          path: glx86
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mesa-vulkan-panvk-arm64
+          path: vk
+          repository: ${{ env.UMD_REPO }}
+          run-id: ${{ needs.umd.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Assemble, catalog and test-sign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $drv = 'pkg\driver'
+          New-Item -ItemType Directory -Force -Path $drv | Out-Null
+          Copy-Item kmd\maliwddm\maliwddm.inf, kmd\maliwddm\maliwddm.sys, kmd\maliwddm\maliwddm.man $drv
+          Copy-Item Windows\MaliWddm\drivers\maliwddm\malivop.inf $drv
+          Copy-Item umd\libgallium_d3d10.dll "$drv\maliumd_arm64.dll"
+          Copy-Item a64x\maliumd.dll "$drv\maliumd_fwd.dll"
+          Copy-Item a64x\maliumd_x64.dll "$drv\maliumd_x64.dll"
+          Copy-Item x86\libgallium_d3d10.dll "$drv\maliumd_x86.dll"
+          Copy-Item gl\maligl.dll "$drv\maligl_fwd.dll"
+          Copy-Item gl\maligl_arm64.dll, gl\maligl_x64.dll $drv
+          Copy-Item glx86\libgallium_wgl.dll "$drv\maligl_x86.dll"
+          Copy-Item vk\malivk_arm64.dll, vk\malivk.json $drv
+          $inf = "$drv\maliwddm.inf"
+          (Get-Content $inf) | Where-Object { $_ -notmatch '; \[opencl\]' } | Set-Content -Encoding ascii $inf
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          $st   = Join-Path $kits "bin\$env:WDK_VERSION\x86\signtool.exe"
+          $i2c  = Join-Path $kits "bin\$env:WDK_VERSION\x86\inf2cat.exe"
+          $pw   = [guid]::NewGuid().ToString()
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=M5A Mali-G57 test signing' `
+                    -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          Export-PfxCertificate -Cert $cert -FilePath C:\t.pfx -Password (ConvertTo-SecureString $pw -Force -AsPlainText) | Out-Null
+          Export-Certificate -Cert $cert -FilePath pkg\m5a-gpu-test.cer | Out-Null
+          $bins = Get-ChildItem $drv -Include *.dll, *.sys | ForEach-Object { $_.FullName }
+          & $st sign /fd sha256 /f C:\t.pfx /p $pw @bins
+          if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
+          & $i2c /driver:"$((Resolve-Path $drv).Path)" /os:10_RS3_ARM64,10_RS4_ARM64,10_RS5_ARM64,10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64,10_NI_ARM64
+          if ($LASTEXITCODE) { throw "inf2cat failed: $LASTEXITCODE" }
+          & $st sign /fd sha256 /f C:\t.pfx /p $pw "$drv\maliwddm.cat" "$drv\malivop.cat"
+          if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
+          Remove-Item C:\t.pfx
+          Copy-Item Windows\install_gpu.cmd pkg\
+          New-Item -ItemType Directory -Force -Path pkg\tools | Out-Null
+          Copy-Item Windows\MaliWddm\tools\* pkg\tools\
+          Copy-Item kmd\symbols pkg\symbols -Recurse -ErrorAction SilentlyContinue
+          Get-ChildItem -Recurse pkg | Format-Table FullName, Length
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESA_RUN: ${{ needs.umd.outputs.run_id }}
+          MESA_SHA: ${{ needs.umd.outputs.sha }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          gh release view gpu-signed 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { gh release delete gpu-signed --yes --cleanup-tag }
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path pkg\* -DestinationPath m5a-gpu-driver.zip
+          gh release create gpu-signed m5a-gpu-driver.zip --title "M5A Mali-G57 GPU driver (WDDM, test-signed)" --notes "Unzip, run install_gpu.cmd as administrator, reboot. KMD built from Windows/MaliWddm at $env:GITHUB_SHA, UMD from Mesa run $env:MESA_RUN ($env:MESA_SHA) of Seuj09/wddm-mali-g57."
