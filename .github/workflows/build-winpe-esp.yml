@@ -184,7 +184,7 @@ jobs:
           if [ "$IDX" = "1" ] || [ "${{ inputs.hands_free }}" = "true" ]; then
             mkdir -p chk shl
             for f in ufs-check.cmd shell.cmd dp.txt; do
-              gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/$f -H 'Accept: application/vnd.github.raw' | sed 's/\r$//; s/$/\r/' > chk/$f
+              gh api repos/$GITHUB_REPOSITORY/contents/Windows/winpe/$f?ref=aba56864a85546038e1de6d3d452394d77064962 -H 'Accept: application/vnd.github.raw' | sed 's/\r$//; s/$/\r/' > chk/$f
             done
             printf '[LaunchApps]\r\n%%SYSTEMROOT%%\\System32\\cmd.exe, /c X:\\drivers\\shell.cmd\r\n' > shl/winpeshl.ini
             {
