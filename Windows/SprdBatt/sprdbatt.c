@@ -172,7 +172,16 @@ SprdAdiWrite32(
         return FALSE;
     }
     for (i = 0; i < ADI_READ_TIMEOUT_US; i++) {
-        if (READ_REGISTER_ULONG((PULONG)sts) & BIT_ADI_FIFO_EMPTY) {
+        if ((READ_REGISTER_ULONG((PULONG)sts) & BIT_ADI_FIFO_EMPTY) != 0) {
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    if (i == ADI_READ_TIMEOUT_US) {
+        return FALSE;
+    }
+    for (i = 0; i < ADI_READ_TIMEOUT_US; i++) {
+        if ((READ_REGISTER_ULONG((PULONG)sts) & BIT_ADI_FIFO_FULL) == 0) {
             break;
         }
         KeStallExecutionProcessor(1);
@@ -188,7 +197,7 @@ SprdAdiWrite32(
         }
         KeStallExecutionProcessor(1);
     }
-    return TRUE;
+    return (i < ADI_READ_TIMEOUT_US);
 }
 
 static BOOLEAN
@@ -208,26 +217,108 @@ SprdReadClbcnt(
 }
 
 static VOID
+SprdFguWriteUserAreaLocked(
+    _In_ PSPRD_BATT_EXT DevExt,
+    _In_ USHORT SetReg,
+    _In_ USHORT ClrReg,
+    _In_ USHORT Mask,
+    _In_ USHORT Value
+    )
+{
+    USHORT clr = 0;
+    USHORT set = 0;
+
+    if (!SprdAdiRead16Locked(DevExt, ClrReg, &clr) ||
+        !SprdAdiRead16Locked(DevExt, SetReg, &set)) {
+        return;
+    }
+
+    (VOID)SprdAdiWrite32(DevExt, ClrReg, (ULONG)(USHORT)(clr | Mask));
+    KeStallExecutionProcessor(210);
+    (VOID)SprdAdiWrite32(DevExt, SetReg, (ULONG)(USHORT)((set & (USHORT)~Mask) | (Value & Mask)));
+    KeStallExecutionProcessor(210);
+    (VOID)SprdAdiWrite32(DevExt, ClrReg, (ULONG)(USHORT)(clr & (USHORT)~Mask));
+    KeStallExecutionProcessor(210);
+}
+
+/*
+ * Write capacity (0.1% units, 0..1000) to BOTH SC2730_FGU_USER_AREA (last_cap
+ * + NORMAL_POWERTON 0x5 mode) and SC2730_FGU_USER_AREA1 (normal_temperature_cap,
+ * which Unisoc Android sc27xx_fgu_get_boot_capacity reads into init_cap).
+ */
+static VOID
 SprdSaveLastCap(
     _In_ PSPRD_BATT_EXT DevExt,
     _In_ LONG Cap10
     )
 {
-    USHORT clr = 0;
-    USHORT set = 0;
-    ULONG value = (((ULONG)Cap10 / 10U) & 0xFFU) | ((((ULONG)Cap10 % 10U) & 0xFU) << 8);
+    USHORT capEnc;
+    USHORT uaStatus = 0;
+    USHORT uaMask;
+    USHORT uaVal;
+
+    if (Cap10 < 0) {
+        Cap10 = 0;
+    } else if (Cap10 > 1000) {
+        Cap10 = 1000;
+    }
+
+    capEnc = (USHORT)((((ULONG)Cap10 / 10U) & 0xFFU) |
+                      ((((ULONG)Cap10 % 10U) & 0xFU) << 8));
 
     ExAcquireFastMutex(&DevExt->AdiLock);
-    if (SprdAdiRead16Locked(DevExt, SC2730_FGU_USER_AREA_CLEAR, &clr) &&
-        SprdAdiRead16Locked(DevExt, SC2730_FGU_USER_AREA_SET, &set)) {
-        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_CLEAR, (ULONG)clr | SC27XX_FGU_CAP_AREA_MASK);
-        KeStallExecutionProcessor(210);
-        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_SET, ((ULONG)set & ~(ULONG)SC27XX_FGU_CAP_AREA_MASK) | value);
-        KeStallExecutionProcessor(210);
-        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_CLEAR, (ULONG)clr & ~(ULONG)SC27XX_FGU_CAP_AREA_MASK);
-        KeStallExecutionProcessor(210);
+    if (DevExt->AdiBase != NULL) {
+        uaMask = SC27XX_FGU_CAP_AREA_MASK;
+        uaVal  = capEnc;
+        if (SprdAdiRead16Locked(DevExt, SC2730_FGU_USER_AREA, &uaStatus)) {
+            USHORT mode = (USHORT)((uaStatus & SC27XX_FGU_MODE_AREA_MASK) >> SC27XX_FGU_MODE_AREA_SHIFT);
+            if (mode != SC27XX_FGU_NORMAL_POWERTON) {
+                uaMask = (USHORT)(SC27XX_FGU_MODE_AREA_MASK | SC27XX_FGU_CAP_AREA_MASK);
+                uaVal  = (USHORT)((SC27XX_FGU_NORMAL_POWERTON << SC27XX_FGU_MODE_AREA_SHIFT) | capEnc);
+            }
+        }
+
+        SprdFguWriteUserAreaLocked(
+            DevExt,
+            SC2730_FGU_USER_AREA_SET,
+            SC2730_FGU_USER_AREA_CLEAR,
+            uaMask,
+            uaVal
+        );
+        SprdFguWriteUserAreaLocked(
+            DevExt,
+            SC2730_FGU_USER_AREA_SET1,
+            SC2730_FGU_USER_AREA_CLEAR1,
+            SC27XX_FGU_CAP_AREA_MASK,
+            capEnc
+        );
     }
     ExReleaseFastMutex(&DevExt->AdiLock);
+}
+
+static VOID
+SprdBattFlushSavedCap(
+    _In_ PSPRD_BATT_EXT DevExt
+    )
+{
+    BOOLEAN needFlush = FALSE;
+    LONG cap10 = 0;
+
+    if (KeGetCurrentIrql() > APC_LEVEL) {
+        return;
+    }
+
+    ExAcquireFastMutex(&DevExt->StateLock);
+    if (DevExt->CcInit && DevExt->CurCap10 != DevExt->SavedCap10) {
+        cap10 = DevExt->CurCap10;
+        DevExt->SavedCap10 = cap10;
+        needFlush = TRUE;
+    }
+    ExReleaseFastMutex(&DevExt->StateLock);
+
+    if (needFlush && DevExt->AdiBase != NULL) {
+        SprdSaveLastCap(DevExt, cap10);
+    }
 }
 
 static BOOLEAN
@@ -317,110 +408,170 @@ SprdBattSampleHardware(
 
     rawPct = SprdOcvToPercent(ocvMv);
 
-    /* Same percentage source as Android: start from the capacity Android saved in the FGU user area (0.1% units), then follow the FGU coulomb counter. The result is saved back so Android boots at the same number. */
+    /* Same percentage source as Android: start from the capacity Android saved in the FGU user area (0.1% units), then follow the FGU coulomb counter. The result is saved back to BOTH USER_AREA and USER_AREA1 so Android boots at the same number. */
     {
         LONG clb = 0;
         BOOLEAN clbOk = SprdReadClbcnt(DevExt, &clb);
-        LONG cap10 = DevExt->CurCap10;
+        USHORT ua = 0;
+        USHORT ua1 = 0;
+        BOOLEAN uaOk = FALSE;
+        BOOLEAN ua1Ok = FALSE;
+        BOOLEAN needInitRead = FALSE;
         BOOLEAN save = FALSE;
+        LONG saveCap10 = 0;
 
-        if (!DevExt->CcInit) {
-            USHORT ua = 0;
-            LONG start = (LONG)rawPct * 10;
-            if (SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA, &ua) && (ua & SC27XX_FGU_CAP_AREA_MASK) != 0) {
-                LONG last = (LONG)(ua & 0xFFU) * 10 + (LONG)((ua >> 8) & 0xFU);
-                LONG diff = last - start;
-                if (diff < 0) diff = -diff;
-                if (last <= 1000 && diff <= 150) {
-                    start = last;
-                }
-            }
-            if (clbOk) {
-                DevExt->InitClb = clb;
-                DevExt->InitCap10 = start;
-                DevExt->CurCap10 = start;
-                DevExt->SavedCap10 = start;
-                DevExt->CcInit = TRUE;
-                cap10 = start;
-            } else {
-                cap10 = start;
-            }
-        } else if (clbOk) {
-            LONGLONG delta = (LONGLONG)(LONG)((ULONG)clb - (ULONG)DevExt->InitClb);
-            LONGLONG den = 36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH;
-            LONGLONG num = delta * 10000LL;
-            LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
-            LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
-            if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
-                v = 1000;
-            }
-            if (v < 0) v = 0;
-            if (v > 1000) v = 1000;
-            if (v == 0 || v == 1000 || v != (LONGLONG)DevExt->InitCap10 + d10) {
-                DevExt->InitCap10 = (LONG)v;
-                DevExt->InitClb = clb;
-            }
-            cap10 = (LONG)v;
+        ExAcquireFastMutex(&DevExt->StateLock);
+        needInitRead = !DevExt->CcInit;
+        ExReleaseFastMutex(&DevExt->StateLock);
+
+        if (needInitRead) {
+            uaOk  = SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA, &ua);
+            ua1Ok = SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA1, &ua1);
         }
 
         ExAcquireFastMutex(&DevExt->StateLock);
-        DevExt->CurCap10 = cap10;
-        DevExt->SmoothPct = (ULONG)((cap10 + 5) / 10);
-        DevExt->HasSmoothPct = TRUE;
-        if (DevExt->CcInit) {
-            LONG d = cap10 - DevExt->SavedCap10;
-            if (d < 0) d = -d;
-            if (d >= 5) {
-                DevExt->SavedCap10 = cap10;
-                save = TRUE;
+        {
+            LONG cap10 = DevExt->CurCap10;
+
+            if (!DevExt->CcInit) {
+                LONG start = (LONG)rawPct * 10;
+                BOOLEAN uaValid = FALSE;
+                BOOLEAN ua1Valid = FALSE;
+                LONG last0 = -1;
+                LONG last1 = -1;
+
+                if (uaOk) {
+                    USHORT mode = (USHORT)((ua & SC27XX_FGU_MODE_AREA_MASK) >> SC27XX_FGU_MODE_AREA_SHIFT);
+                    USHORT capRaw = (USHORT)(ua & SC27XX_FGU_CAP_AREA_MASK);
+                    USHORT whole  = (USHORT)(capRaw & 0xFFU);
+                    USHORT dec    = (USHORT)((capRaw >> 8) & 0xFU);
+                    if (mode == SC27XX_FGU_NORMAL_POWERTON &&
+                        capRaw != 0U && capRaw != SC27XX_FGU_DEFAULT_CAP &&
+                        whole <= 100U && dec < 10U) {
+                        LONG c = (LONG)whole * 10 + (LONG)dec;
+                        if (c <= 1000) {
+                            last0 = c;
+                            uaValid = TRUE;
+                        }
+                    }
+                }
+                if (ua1Ok) {
+                    USHORT capRaw1 = (USHORT)(ua1 & SC27XX_FGU_CAP_AREA_MASK);
+                    USHORT whole1  = (USHORT)(capRaw1 & 0xFFU);
+                    USHORT dec1    = (USHORT)((capRaw1 >> 8) & 0xFU);
+                    if (capRaw1 != 0U &&
+                        capRaw1 != SC27XX_FGU_DEFAULT_CAP &&
+                        capRaw1 != SC27XX_FGU_RTC2_RESET_VALUE &&
+                        whole1 <= 100U && dec1 < 10U) {
+                        LONG c1 = (LONG)whole1 * 10 + (LONG)dec1;
+                        if (c1 <= 1000) {
+                            last1 = c1;
+                            ua1Valid = TRUE;
+                        }
+                    }
+                }
+
+                if (uaValid) {
+                    LONG diff = last0 - start;
+                    if (diff < 0) diff = -diff;
+                    if (diff <= 150) {
+                        start = last0;
+                    }
+                }
+
+                cap10 = start;
+                if (clbOk) {
+                    DevExt->InitClb = clb;
+                    DevExt->InitCap10 = start;
+                    DevExt->CurCap10 = start;
+                    DevExt->CcInit = TRUE;
+                    if (uaValid && ua1Valid && last0 == start && last1 == start) {
+                        DevExt->SavedCap10 = start;
+                    } else {
+                        DevExt->SavedCap10 = -1;
+                    }
+                }
+            } else if (clbOk) {
+                LONGLONG delta = (LONGLONG)(LONG)((ULONG)clb - (ULONG)DevExt->InitClb);
+                LONGLONG den = 36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH;
+                LONGLONG num = delta * 10000LL;
+                LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
+                LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
+                if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
+                    v = 1000;
+                }
+                if (!vbus && voltMv <= X6525_CRITICAL_VOLTAGE_MV && (LONGLONG)rawPct * 10LL < v) {
+                    v = (LONGLONG)rawPct * 10LL;
+                }
+                if (v < 0) v = 0;
+                if (v > 1000) v = 1000;
+                if (v == 0 || v == 1000 || v != (LONGLONG)DevExt->InitCap10 + d10) {
+                    DevExt->InitCap10 = (LONG)v;
+                    DevExt->InitClb = clb;
+                }
+                cap10 = (LONG)v;
+            }
+
+            DevExt->CurCap10 = cap10;
+            DevExt->SmoothPct = (ULONG)((cap10 + 5) / 10);
+            DevExt->HasSmoothPct = TRUE;
+            finalPct = DevExt->SmoothPct;
+
+            if (DevExt->CcInit) {
+                LONG d = (DevExt->SavedCap10 < 0) ? 1000 : (cap10 - DevExt->SavedCap10);
+                if (d < 0) d = -d;
+                if (d >= 5) {
+                    DevExt->SavedCap10 = cap10;
+                    saveCap10 = cap10;
+                    save = TRUE;
+                }
             }
         }
-        ExReleaseFastMutex(&DevExt->StateLock);
-        if (save) {
-            SprdSaveLastCap(DevExt, cap10);
-        }
-    }
-    finalPct = DevExt->SmoothPct;
 
-    /* Determine Windows BATTERY_STATUS PowerState & signed Rate (mW) */
-    rateMw = (LONG)(((LONGLONG)curMa * (LONGLONG)voltMv) / 1000LL);
+        /* Determine Windows BATTERY_STATUS PowerState & signed Rate (mW) */
+        rateMw = (LONG)(((LONGLONG)curMa * (LONGLONG)voltMv) / 1000LL);
 
-    if (vbus || curMa > 25) {
-        state = BATTERY_POWER_ON_LINE;
-        if (curMa > 15) {
-            state |= BATTERY_CHARGING;
-            if (rateMw < 0) rateMw = -rateMw;
-        } else if (curMa < -25) {
-            state |= BATTERY_DISCHARGING;
-            if (rateMw > 0) rateMw = -rateMw;
-        } else if (finalPct < 99U) {
-            state |= BATTERY_CHARGING;
-            if (rateMw < 0) rateMw = 0;
+        if (vbus || curMa > 25) {
+            state = BATTERY_POWER_ON_LINE;
+            if (curMa > 15) {
+                state |= BATTERY_CHARGING;
+                if (rateMw < 0) rateMw = -rateMw;
+            } else if (curMa < -25) {
+                state |= BATTERY_DISCHARGING;
+                if (rateMw > 0) rateMw = -rateMw;
+            } else if (finalPct < 99U) {
+                state |= BATTERY_CHARGING;
+                if (rateMw < 0) rateMw = 0;
+            } else {
+                rateMw = 0;
+            }
         } else {
-            rateMw = 0;
+            state = BATTERY_DISCHARGING;
+            if (rateMw > 0) {
+                rateMw = -rateMw;
+            }
+            if (voltMv < X6525_CRITICAL_VOLTAGE_MV) {
+                state |= BATTERY_CRITICAL;
+            }
         }
-    } else {
-        state = BATTERY_DISCHARGING;
-        if (rateMw > 0) {
-            rateMw = -rateMw;
-        }
-        if (voltMv < X6525_CRITICAL_VOLTAGE_MV) {
-            state |= BATTERY_CRITICAL;
+
+        OutSample->VoltageMv    = voltMv;
+        OutSample->CurrentMa    = curMa;
+        OutSample->OcvMv        = ocvMv;
+        OutSample->Percent      = finalPct;
+        OutSample->RemainingMwh = (finalPct * X6525_FULL_CAPACITY_MWH + 50U) / 100U;
+        OutSample->RateMw       = rateMw;
+        OutSample->PowerState   = state;
+        OutSample->VbusPresent  = vbus;
+        OutSample->Valid        = TRUE;
+
+        DevExt->LastSample = *OutSample;
+        ExReleaseFastMutex(&DevExt->StateLock);
+
+        if (save) {
+            SprdSaveLastCap(DevExt, saveCap10);
         }
     }
-
-    OutSample->VoltageMv    = voltMv;
-    OutSample->CurrentMa    = curMa;
-    OutSample->OcvMv        = ocvMv;
-    OutSample->Percent      = finalPct;
-    OutSample->RemainingMwh = (finalPct * X6525_FULL_CAPACITY_MWH + 50U) / 100U;
-    OutSample->RateMw       = rateMw;
-    OutSample->PowerState   = state;
-    OutSample->VbusPresent  = vbus;
-    OutSample->Valid        = TRUE;
-
-    DevExt->LastSample = *OutSample;
-    ExReleaseFastMutex(&DevExt->StateLock);
 
     return TRUE;
 }
@@ -745,15 +896,29 @@ SprdBattStartDevice(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* Prime initial read-only battery sample (U-Boot/PMIC leaves FGU active) */
-    RtlZeroMemory(&initSample, sizeof(initSample));
-    (VOID)SprdBattSampleHardware(DevExt, &initSample);
-    SprdBattDiagWrite(L"SampleValid", initSample.Valid ? 1U : 0U);
-    SprdBattDiagWrite(L"VoltMv", initSample.VoltageMv);
-    SprdBattDiagWrite(L"CurMa", (ULONG)initSample.CurrentMa);
-    SprdBattDiagWrite(L"Percent", initSample.Percent);
-    SprdBattDiagWrite(L"Vbus", initSample.VbusPresent ? 1U : 0U);
-    SprdBattDiagWrite(L"PowerState", initSample.PowerState);
+    /* Prime initial battery sample and log SC2730 FGU user-area sync */
+    {
+        USHORT uaBefore = 0, ua1Before = 0, uaAfter = 0, ua1After = 0;
+        (VOID)SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA, &uaBefore);
+        (VOID)SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA1, &ua1Before);
+
+        RtlZeroMemory(&initSample, sizeof(initSample));
+        (VOID)SprdBattSampleHardware(DevExt, &initSample);
+
+        (VOID)SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA, &uaAfter);
+        (VOID)SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA1, &ua1After);
+
+        SprdBattDiagWrite(L"SampleValid", initSample.Valid ? 1U : 0U);
+        SprdBattDiagWrite(L"VoltMv", initSample.VoltageMv);
+        SprdBattDiagWrite(L"CurMa", (ULONG)initSample.CurrentMa);
+        SprdBattDiagWrite(L"Percent", initSample.Percent);
+        SprdBattDiagWrite(L"Vbus", initSample.VbusPresent ? 1U : 0U);
+        SprdBattDiagWrite(L"PowerState", initSample.PowerState);
+        SprdBattDiagWrite(L"FguUserAreaBefore", (ULONG)uaBefore);
+        SprdBattDiagWrite(L"FguUserArea1Before", (ULONG)ua1Before);
+        SprdBattDiagWrite(L"FguUserAreaAfter", (ULONG)uaAfter);
+        SprdBattDiagWrite(L"FguUserArea1After", (ULONG)ua1After);
+    }
 
     RtlZeroMemory(&miniInfo, sizeof(miniInfo));
     miniInfo.MajorVersion        = BATTERY_CLASS_MAJOR_VERSION;
@@ -838,6 +1003,7 @@ SprdBattStopDevice(
     KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
 
     if (DevExt->AdiBase != NULL) {
+        SprdBattFlushSavedCap(DevExt);
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
     }
@@ -980,6 +1146,17 @@ SprdBattPower(
     )
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
+
+    if (irpSp->MinorFunction == IRP_MN_SET_POWER) {
+        if ((irpSp->Parameters.Power.Type == SystemPowerState &&
+             irpSp->Parameters.Power.State.SystemState >= PowerSystemSleeping3) ||
+            (irpSp->Parameters.Power.Type == DevicePowerState &&
+             irpSp->Parameters.Power.State.DeviceState >= PowerDeviceD3)) {
+            SprdBattFlushSavedCap(devExt);
+        }
+    }
+
     PoStartNextPowerIrp(Irp);
     IoSkipCurrentIrpStackLocation(Irp);
     return PoCallDriver(devExt->LowerDevice, Irp);
