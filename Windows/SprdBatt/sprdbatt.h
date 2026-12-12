@@ -33,6 +33,16 @@
 #define SC2730_FGU_VOLTAGE              (SC2730_FGU_BASE + 0x20U)
 #define SC2730_FGU_CURRENT              (SC2730_FGU_BASE + 0x2CU)
 #define SC2730_FGU_USER_AREA            (SC2730_FGU_BASE + 0xA8U)
+#define SC2730_FGU_USER_AREA_SET        (SC2730_FGU_BASE + 0xA0U)
+#define SC2730_FGU_USER_AREA_CLEAR      (SC2730_FGU_BASE + 0xA4U)
+#define SC2730_FGU_CLBCNT_VALH          (SC2730_FGU_BASE + 0x68U)
+#define SC2730_FGU_CLBCNT_VALL          (SC2730_FGU_BASE + 0x6CU)
+#define SC27XX_FGU_CAP_AREA_MASK        0x0FFFU
+#define SPRD_BATT_DESIGN_MAH            5000
+#define SPRD_BATT_FGU_SAMPLE_HZ         2
+#define REG_ADI_ARM_FIFO_STS            0x0030U
+#define BIT_ADI_FIFO_EMPTY              0x00000400U
+#define BIT_ADI_WR_FREQ                 0x80000000U
 
 /* SC2730 BC1.2 / Charger VBUS status (bc1p2@1b9c) */
 #define SC2730_CHARGER_STATUS           0x1B9CU
@@ -90,6 +100,11 @@ typedef struct _SPRD_BATT_EXT {
     BOOLEAN             HasSmoothPct;
     ULONG               SmoothPct;
     ULONGLONG           LastPctMoveMs;
+    BOOLEAN             CcInit;
+    LONG                InitClb;
+    LONG                InitCap10;
+    LONG                CurCap10;
+    LONG                SavedCap10;
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;

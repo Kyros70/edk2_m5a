@@ -160,6 +160,77 @@ SprdOcvToPercent(
 }
 
 static BOOLEAN
+SprdAdiWrite32(
+    _In_ PSPRD_BATT_EXT DevExt,
+    _In_ USHORT Reg,
+    _In_ ULONG Value
+    )
+{
+    ULONG i;
+    volatile ULONG *sts = (volatile ULONG *)(DevExt->AdiBase + REG_ADI_ARM_FIFO_STS);
+    if (DevExt->AdiBase == NULL) {
+        return FALSE;
+    }
+    for (i = 0; i < ADI_READ_TIMEOUT_US; i++) {
+        if (READ_REGISTER_ULONG((PULONG)sts) & BIT_ADI_FIFO_EMPTY) {
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    if (i == ADI_READ_TIMEOUT_US) {
+        return FALSE;
+    }
+    WRITE_REGISTER_ULONG((PULONG)(DevExt->AdiBase + SPRD_ADI_SLAVE_OFFSET + (ULONG)Reg), Value);
+    KeMemoryBarrier();
+    for (i = 0; i < ADI_READ_TIMEOUT_US; i++) {
+        if ((READ_REGISTER_ULONG((PULONG)sts) & BIT_ADI_WR_FREQ) == 0) {
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    return TRUE;
+}
+
+static BOOLEAN
+SprdReadClbcnt(
+    _In_  PSPRD_BATT_EXT DevExt,
+    _Out_ PLONG Out
+    )
+{
+    USHORT lo = 0;
+    USHORT hi = 0;
+    if (!SprdAdiRead16(DevExt, SC2730_FGU_CLBCNT_VALL, &lo) ||
+        !SprdAdiRead16(DevExt, SC2730_FGU_CLBCNT_VALH, &hi)) {
+        return FALSE;
+    }
+    *Out = (LONG)(((ULONG)hi << 16) | (ULONG)lo);
+    return TRUE;
+}
+
+static VOID
+SprdSaveLastCap(
+    _In_ PSPRD_BATT_EXT DevExt,
+    _In_ LONG Cap10
+    )
+{
+    USHORT clr = 0;
+    USHORT set = 0;
+    ULONG value = (((ULONG)Cap10 / 10U) & 0xFFU) | ((((ULONG)Cap10 % 10U) & 0xFU) << 8);
+
+    ExAcquireFastMutex(&DevExt->AdiLock);
+    if (SprdAdiRead16Locked(DevExt, SC2730_FGU_USER_AREA_CLEAR, &clr) &&
+        SprdAdiRead16Locked(DevExt, SC2730_FGU_USER_AREA_SET, &set)) {
+        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_CLEAR, (ULONG)clr | SC27XX_FGU_CAP_AREA_MASK);
+        KeStallExecutionProcessor(210);
+        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_SET, ((ULONG)set & ~(ULONG)SC27XX_FGU_CAP_AREA_MASK) | value);
+        KeStallExecutionProcessor(210);
+        SprdAdiWrite32(DevExt, SC2730_FGU_USER_AREA_CLEAR, (ULONG)clr & ~(ULONG)SC27XX_FGU_CAP_AREA_MASK);
+        KeStallExecutionProcessor(210);
+    }
+    ExReleaseFastMutex(&DevExt->AdiLock);
+}
+
+static BOOLEAN
 SprdBattSampleHardware(
     _In_  PSPRD_BATT_EXT DevExt,
     _Out_ PSPRD_BATT_SAMPLE OutSample
@@ -246,22 +317,60 @@ SprdBattSampleHardware(
 
     rawPct = SprdOcvToPercent(ocvMv);
 
-    /* Direction-aware smoothing: while discharging the percentage may only fall (1% per 20 s), a rise is allowed at 1% per 60 s to correct a low first sample; while charging the reverse. Load spikes no longer move it back and forth. */
-    ExAcquireFastMutex(&DevExt->StateLock);
+    /* Same percentage source as Android: start from the capacity Android saved in the FGU user area (0.1% units), then follow the FGU coulomb counter. The result is saved back so Android boots at the same number. */
     {
-        ULONGLONG nowMs = KeQueryInterruptTime() / 10000ULL;
-        BOOLEAN toward = vbus ? (rawPct > DevExt->SmoothPct) : (rawPct < DevExt->SmoothPct);
-        BOOLEAN against = vbus ? (rawPct < DevExt->SmoothPct) : (rawPct > DevExt->SmoothPct);
-        if (!DevExt->HasSmoothPct) {
-            DevExt->SmoothPct = rawPct;
-            DevExt->HasSmoothPct = TRUE;
-            DevExt->LastPctMoveMs = nowMs;
-        } else if (toward && nowMs - DevExt->LastPctMoveMs >= 20000ULL) {
-            DevExt->SmoothPct += vbus ? 1U : (ULONG)-1;
-            DevExt->LastPctMoveMs = nowMs;
-        } else if (against && nowMs - DevExt->LastPctMoveMs >= 60000ULL) {
-            DevExt->SmoothPct += vbus ? (ULONG)-1 : 1U;
-            DevExt->LastPctMoveMs = nowMs;
+        LONG clb = 0;
+        BOOLEAN clbOk = SprdReadClbcnt(DevExt, &clb);
+        LONG cap10 = DevExt->CurCap10;
+        BOOLEAN save = FALSE;
+
+        if (!DevExt->CcInit) {
+            USHORT ua = 0;
+            LONG start = (LONG)rawPct * 10;
+            if (SprdAdiRead16(DevExt, SC2730_FGU_USER_AREA, &ua) && (ua & SC27XX_FGU_CAP_AREA_MASK) != 0) {
+                LONG last = (LONG)(ua & 0xFFU) * 10 + (LONG)((ua >> 8) & 0xFU);
+                LONG diff = last - start;
+                if (diff < 0) diff = -diff;
+                if (last <= 1000 && diff <= 150) {
+                    start = last;
+                }
+            }
+            if (clbOk) {
+                DevExt->InitClb = clb;
+                DevExt->InitCap10 = start;
+                DevExt->CurCap10 = start;
+                DevExt->SavedCap10 = start;
+                DevExt->CcInit = TRUE;
+                cap10 = start;
+            } else {
+                cap10 = start;
+            }
+        } else if (clbOk) {
+            LONGLONG delta = (LONGLONG)(LONG)((ULONG)clb - (ULONG)DevExt->InitClb);
+            LONGLONG den = 36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH;
+            LONGLONG num = delta * 10000LL;
+            LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
+            LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
+            if (v < 0) v = 0;
+            if (v > 1000) v = 1000;
+            cap10 = (LONG)v;
+        }
+
+        ExAcquireFastMutex(&DevExt->StateLock);
+        DevExt->CurCap10 = cap10;
+        DevExt->SmoothPct = (ULONG)((cap10 + 5) / 10);
+        DevExt->HasSmoothPct = TRUE;
+        if (DevExt->CcInit) {
+            LONG d = cap10 - DevExt->SavedCap10;
+            if (d < 0) d = -d;
+            if (d >= 5) {
+                DevExt->SavedCap10 = cap10;
+                save = TRUE;
+            }
+        }
+        ExReleaseFastMutex(&DevExt->StateLock);
+        if (save) {
+            SprdSaveLastCap(DevExt, cap10);
         }
     }
     finalPct = DevExt->SmoothPct;
