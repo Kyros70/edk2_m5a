@@ -351,8 +351,15 @@ SprdBattSampleHardware(
             LONGLONG num = delta * 10000LL;
             LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
             LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
+            if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
+                v = 1000;
+            }
             if (v < 0) v = 0;
             if (v > 1000) v = 1000;
+            if (v == 0 || v == 1000 || v != (LONGLONG)DevExt->InitCap10 + d10) {
+                DevExt->InitCap10 = (LONG)v;
+                DevExt->InitClb = clb;
+            }
             cap10 = (LONG)v;
         }
 
