@@ -88,22 +88,6 @@ SprdGpuEntryPoint (
   MmioOr32 (GPU_CORE_CLK_REG, GPU_CLK_GATE_EB);
   MmioOr32 (GPU_MEM_CLK_REG, GPU_CLK_GATE_EB);
   MmioOr32 (GPU_SYS_CLK_REG, GPU_CLK_GATE_EB);
-
-  /* 3b. Raise GPU core clock to 512 MHz (TWPLL 512M, mux 2, div 0) only if the firmware left it lower.
-     Parents: 0=26M 1=384M 2=512M 3=614.4M 4=768M 5=GPLL; mux bits [6:4], div bits [10:8]. */
-  {
-    UINT32  Reg = MmioRead32 (GPU_CORE_CLK_REG);
-    UINT32  Mux = (Reg >> 4) & 7;
-    UINT32  Div = (Reg >> 8) & 7;
-    STATIC CONST UINT32  ParentMhz[5] = { 26, 384, 512, 614, 768 };
-
-    DEBUG ((DEBUG_INFO, "SprdGpuDxe: core clk reg 0x%08x\n", Reg));
-    if ((Mux > 4) || ((ParentMhz[Mux] / (Div + 1)) < 512)) {
-      Reg = (Reg & ~((7U << 4) | (7U << 8))) | (2U << 4);
-      MmioWrite32 (GPU_CORE_CLK_REG, Reg);
-      MicroSecondDelay (50);
-    }
-  }
   MicroSecondDelay (200);
 
   if (!WaitGpuTopPowerOn ()) {
