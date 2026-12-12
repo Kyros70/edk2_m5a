@@ -476,9 +476,17 @@ SprdBattSampleHardware(
                 }
 
                 if (uaValid) {
-                    start = last0;
+                    LONG diff = last0 - start;
+                    if (diff < 0) diff = -diff;
+                    if (diff <= 150) {
+                        start = last0;
+                    }
                 } else if (ua1Valid) {
-                    start = last1;
+                    LONG diff1 = last1 - start;
+                    if (diff1 < 0) diff1 = -diff1;
+                    if (diff1 <= 150) {
+                        start = last1;
+                    }
                 }
 
                 cap10 = start;
