@@ -602,6 +602,12 @@ static NTSTATUS MapHw(PDEV_CTX C)
 
 NTKERNELAPI ULONG ExSetTimerResolution(ULONG DesiredTime, BOOLEAN SetResolution);
 
+static VOID TouchTickCb(PEX_TIMER Timer, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    KeSetEvent((PKEVENT)Context, IO_NO_INCREMENT, FALSE);
+}
+
 static VOID WorkerThread(PVOID Ctx)
 {
     PDEV_CTX C = (PDEV_CTX)Ctx;
@@ -609,8 +615,19 @@ static VOID WorkerThread(PVOID Ctx)
     ULONG Tick = 0;
     ULONG Burst = 0;
     BOOLEAN Hot = FALSE;
+    KEVENT TickEvt;
+    PEX_TIMER Timer;
+    PVOID WaitObjs[2];
 
-    T.QuadPart = -(LONGLONG)8 * 10000;   /* 8 ms */
+    T.QuadPart = -(LONGLONG)8 * 10000;   /* 8 ms fallback */
+    KeInitializeEvent(&TickEvt, SynchronizationEvent, FALSE);
+    WaitObjs[0] = &C->Stop;
+    WaitObjs[1] = &TickEvt;
+    KeSetPriorityThread(KeGetCurrentThread(), 12);
+    Timer = ExAllocateTimer(TouchTickCb, &TickEvt, EX_TIMER_HIGH_RESOLUTION);
+    if (Timer != NULL) {
+        ExSetTimer(Timer, -(LONGLONG)4 * 10000, 4, NULL);
+    }
     LogVal(L"Stage", 4);
     SpiHwInit(C);
     GpioDirIn(C, GPIO_TP_IRQ);
@@ -629,7 +646,7 @@ static VOID WorkerThread(PVOID Ctx)
 
     for (;;) {
         if (!Hot) {
-            if (KeWaitForSingleObject(&C->Stop, Executive, KernelMode, FALSE, &T) != STATUS_TIMEOUT) {
+            if (KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, &T, NULL) == STATUS_WAIT_0) {
                 break;
             }
         }
@@ -676,6 +693,9 @@ static VOID WorkerThread(PVOID Ctx)
         } else {
             Burst = 0;
         }
+    }
+    if (Timer != NULL) {
+        ExDeleteTimer(Timer, TRUE, FALSE, NULL);
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
