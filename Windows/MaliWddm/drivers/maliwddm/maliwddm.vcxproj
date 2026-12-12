@@ -80,6 +80,7 @@
     <ClCompile Include="dp.c" />
     <ClCompile Include="version.c" />
     <ClCompile Include="probe.c" />
+    <ClCompile Include="trace.c" />
     <ClCompile Include="wddm2x.c" />
     <ClCompile Include="pcw.c" />
     <ClCompile Include="vdecexport.c" />
