@@ -94,6 +94,17 @@ static __inline void BlWrite(MW_ADAPTER *A, ULONG Off, ULONG V)
     WRITE_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off), V);
 }
 
+/* Windows slider percent -> Android level 0..255: the AOSP brightness slider curve (HLG, BrightnessUtils.convertGammaToLinear), so the slider feels the same as on Android. Never 0 above 0%. */
+static const UCHAR g_Curve[101] = {
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2,
+    2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19,
+    20, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30, 31, 33, 34, 36, 37,
+    39, 41, 43, 45, 48, 50, 53, 55, 58, 61, 64, 68, 71, 75, 79, 83,
+    87, 92, 97, 102, 108, 114, 120, 126, 133, 141, 148, 157, 165, 174, 184, 194,
+    205, 217, 229, 241, 255,
+};
+
 static __inline ULONG BlRead(MW_ADAPTER *A, ULONG Off)
 {
     return READ_REGISTER_ULONG((volatile ULONG *)(A->BlVa + Off));
@@ -114,18 +125,26 @@ static void BlSetDuty(MW_ADAPTER *A, ULONG Duty)
 static ULONG BlLevelDuty(MW_ADAPTER *A, ULONG Level)
 {
     UNREFERENCED_PARAMETER(A);
-    return g_Levels[(Level * 255 + 50) / 100];
+    if (Level > 100)
+        Level = 100;
+    return g_Levels[g_Curve[Level]];
 }
 
 static UCHAR BlDutyToLevel(ULONG Duty)
 {
     ULONG best = 0, bestDiff = 0xFFFFFFFFu, i;
+    ULONG bestP = BL_LEVEL_MAX, bestPDiff = 0xFFFFFFFFu, p;
     for (i = 0; i < 256; i++) {
         ULONG d = g_Levels[i];
         ULONG diff = d > Duty ? d - Duty : Duty - d;
         if (diff < bestDiff) { bestDiff = diff; best = i; }
     }
-    return (UCHAR)((best * 100 + 127) / 255);
+    for (p = BL_LEVEL_MIN; p <= BL_LEVEL_MAX; p++) {
+        ULONG a = g_Curve[p];
+        ULONG diff = a > best ? a - best : best - a;
+        if (diff < bestPDiff) { bestPDiff = diff; bestP = p; }
+    }
+    return (UCHAR)bestP;
 }
 
 static UCHAR BlClamp(ULONG Level)
