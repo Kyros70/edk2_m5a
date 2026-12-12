@@ -167,6 +167,7 @@ jobs:
           Copy-Item vk\malivk_arm64.dll, vk\malivk.json $drv
           $inf = "$drv\maliwddm.inf"
           (Get-Content $inf) | Where-Object { $_ -notmatch '; \[opencl\]' } | Set-Content -Encoding ascii $inf
+          foreach ($f in 'maliwddm.inf','malivop.inf') { $p = "$drv\$f"; (Get-Content $p) | ForEach-Object { $_ -replace '^\s*DriverVer\s*=.*', ("DriverVer = " + (Get-Date -Format 'MM/dd/yyyy') + ",1.0.0.$env:GITHUB_RUN_NUMBER") } | Set-Content -Encoding ascii $p }
           $kits = 'C:\Program Files (x86)\Windows Kits\10'
           $st   = Join-Path $kits "bin\$env:WDK_VERSION\x86\signtool.exe"
           $i2c  = Join-Path $kits "bin\$env:WDK_VERSION\x86\inf2cat.exe"

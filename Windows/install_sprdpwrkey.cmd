@@ -10,6 +10,7 @@ if errorlevel 1 (
 set SRC=%~dp0
 certutil -addstore -f Root "%SRC%m5a_test.cer"
 certutil -addstore -f TrustedPublisher "%SRC%m5a_test.cer"
+for %%n in (sprdpwrkey) do powershell -NoProfile -Command "Get-WindowsDriver -Online -All | Where-Object { $_.OriginalFileName -like '*\%%n.inf' } | ForEach-Object { pnputil /delete-driver $_.Driver /uninstall /force }"
 pnputil /add-driver "%SRC%sprdpwrkey.inf" /install
 powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 4
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 4
