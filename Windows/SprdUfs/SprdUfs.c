@@ -34,14 +34,14 @@ static VOID SprdZeroMemory(PVOID Ptr, ULONG Len)
 
 static VOID DevCopyTo(PVOID Dst, const UCHAR *Src, ULONG Len)
 {
-    volatile UCHAR *D = (volatile UCHAR *)Dst;
-    while (Len--) *D++ = *Src++;
+    RtlCopyMemory(Dst, Src, Len);
+    KeMemoryBarrier();
 }
 
 static VOID DevCopyFrom(PUCHAR Dst, PVOID Src, ULONG Len)
 {
-    volatile UCHAR *S = (volatile UCHAR *)Src;
-    while (Len--) *Dst++ = *S++;
+    KeMemoryBarrier();
+    RtlCopyMemory(Dst, Src, Len);
 }
 
 static PVOID gDriverBase = NULL;
@@ -176,7 +176,7 @@ static NTSTATUS UfsSendCommand(PSPRD_UFS_EXT Dev, UCHAR Lun, PUCHAR Cdb, UCHAR C
 
     for (Spin = 0; Spin < 50000; Spin++) {
         if ((ReadReg(Dev, HC_UTRLDBR) & 1) == 0) break;
-        KeStallExecutionProcessor(100);
+        KeStallExecutionProcessor(10);
     }
     if (Spin == 50000) {
         WriteReg(Dev, HC_UTRLCLR, ~1UL);
