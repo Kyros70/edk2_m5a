@@ -73,6 +73,12 @@ jobs:
           fail_on_unmatched_files: true
           files: out/*
 
+      - name: Delete older raw releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' | grep '^touch-driver-' | grep -vx "$DRV_TAG" | while read -r t; do gh release delete "$t" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag; done || true
+
   sign:
     needs: build
     runs-on: windows-latest
@@ -142,15 +148,3 @@ jobs:
           $ErrorActionPreference = "Stop"
           $files = Get-ChildItem C:\pkg\* | ForEach-Object { $_.FullName }
           gh release create m5a-drivers-signed @files --title "M5A Windows drivers, signed package" --notes "Copy all files to one folder in Windows, run install_m5a_drivers.cmd as administrator, reboot."
-          foreach ($name in @("sprdbatt", "sprdpwrkey")) {
-            $one = "C:\one\$name"
-            if (-not (Test-Path $one)) { Write-Host "no $name package, skipped"; continue }
-            $tag = "$name-signed"
-            $script = if ($name -eq "sprdbatt") { "install_sprdbatt_signed.cmd" } else { "install_sprdpwrkey.cmd" }
-            $ErrorActionPreference = "Continue"
-            gh release view $tag 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
-            $ErrorActionPreference = "Stop"
-            $files = Get-ChildItem "$one\*" | ForEach-Object { $_.FullName }
-            gh release create $tag @files --title "$name signed package (M5A)" --notes "Copy all files to one folder in Windows, run $script as administrator, reboot."
-          }
