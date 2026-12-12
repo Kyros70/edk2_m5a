@@ -1,6 +1,6 @@
 name: Build and sign GPU driver (Mali-G57 WDDM, ARM64)
 
-# KMD: Kyros70/wddm-mali-g57 branch m5a (fork of Seuj09/wddm-mali-g57, ported to the M5A: PWM backlight, 60 Hz only).
+# KMD: by default Seuj09/wddm-mali-g57 at cec5093 (the build that booted without a blank screen and had a working brightness slider). Override with the kmd_repo and kmd_ref inputs, for example Kyros70/wddm-mali-g57 and m5a.
 # UMD: Mesa Panfrost DLLs, device independent, taken from the newest Mesa build of Seuj09/wddm-mali-g57.
 
 on:
@@ -9,6 +9,12 @@ on:
       mesa_run:
         description: Mesa run id of Seuj09/wddm-mali-g57 to take the UMD from (empty = newest good run)
         default: ""
+      kmd_repo:
+        description: Repository to build the KMD from
+        default: Seuj09/wddm-mali-g57
+      kmd_ref:
+        description: Branch, tag or commit of the KMD
+        default: cec5093c52f2f5419e78fdba16728a744fbafd8a
 
 permissions:
   contents: write
@@ -17,8 +23,8 @@ permissions:
 env:
   WDK_VERSION: '10.0.26100.0'
   UMD_REPO: Seuj09/wddm-mali-g57
-  KMD_REPO: Kyros70/wddm-mali-g57
-  KMD_REF: m5a
+  KMD_REPO: ${{ inputs.kmd_repo || 'Seuj09/wddm-mali-g57' }}
+  KMD_REF: ${{ inputs.kmd_ref || 'cec5093c52f2f5419e78fdba16728a744fbafd8a' }}
 
 jobs:
   kmd:
@@ -209,4 +215,4 @@ jobs:
           if ($LASTEXITCODE -eq 0) { gh release delete gpu-signed --yes --cleanup-tag }
           $ErrorActionPreference = "Stop"
           Compress-Archive -Path pkg\* -DestinationPath m5a-gpu-driver.zip
-          gh release create gpu-signed m5a-gpu-driver.zip --title "M5A Mali-G57 GPU driver (WDDM, test-signed)" --notes "Unzip, run install_gpu.cmd as administrator, reboot. KMD built from $env:KMD_REPO $env:KMD_REF at $kmdsha (60 Hz only), UMD from Mesa run $env:MESA_RUN ($env:MESA_SHA) of Seuj09/wddm-mali-g57."
+          gh release create gpu-signed m5a-gpu-driver.zip --title "M5A Mali-G57 GPU driver (WDDM, test-signed)" --notes "Unzip, run install_gpu.cmd as administrator, reboot. KMD built from $env:KMD_REPO $env:KMD_REF at $kmdsha, UMD from Mesa run $env:MESA_RUN ($env:MESA_SHA) of Seuj09/wddm-mali-g57."
