@@ -384,6 +384,10 @@ SprdBattSampleHardware(
         curMa = 0;
     }
 
+    if (curMa > 3500 || curMa < -3500) {
+        return FALSE;
+    }
+
     if (SprdAdiRead16(DevExt, SC2730_CHARGER_STATUS, &chgStat) && chgStat != 0xFFFFU) {
         vbus = ((chgStat & SC2730_CHARGER_VBUS_MASK) != 0);
     }
@@ -472,11 +476,9 @@ SprdBattSampleHardware(
                 }
 
                 if (uaValid) {
-                    LONG diff = last0 - start;
-                    if (diff < 0) diff = -diff;
-                    if (diff <= 150) {
-                        start = last0;
-                    }
+                    start = last0;
+                } else if (ua1Valid) {
+                    start = last1;
                 }
 
                 cap10 = start;
