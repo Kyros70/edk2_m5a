@@ -610,9 +610,7 @@ static VOID WorkerThread(PVOID Ctx)
     ULONG Burst = 0;
     BOOLEAN Hot = FALSE;
 
-    T.QuadPart = -(LONGLONG)2 * 10000;   /* 2 ms */
-    KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY + 2);
-    ExSetTimerResolution(10000, TRUE);
+    T.QuadPart = -(LONGLONG)8 * 10000;   /* 8 ms */
     LogVal(L"Stage", 4);
     SpiHwInit(C);
     GpioDirIn(C, GPIO_TP_IRQ);
@@ -679,7 +677,6 @@ static VOID WorkerThread(PVOID Ctx)
             Burst = 0;
         }
     }
-    ExSetTimerResolution(10000, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
