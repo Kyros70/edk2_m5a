@@ -1,6 +1,6 @@
 name: Build and sign GPU driver (Mali-G57 WDDM, ARM64)
 
-# KMD: by default Seuj09/wddm-mali-g57 at cec5093 (the build that booted without a blank screen and had a working brightness slider). Override with the kmd_repo and kmd_ref inputs, for example Kyros70/wddm-mali-g57 and m5a.
+# KMD: by default Seuj09/wddm-mali-g57 at a011437 (cec5093 plus the lag fixes, without the Stage 4 hardware scan-out that blanked the screen). Override with the kmd_repo and kmd_ref inputs, for example Kyros70/wddm-mali-g57 and m5a.
 # UMD: Mesa Panfrost DLLs, device independent, taken from the newest Mesa build of Seuj09/wddm-mali-g57.
 
 on:
@@ -14,7 +14,7 @@ on:
         default: Seuj09/wddm-mali-g57
       kmd_ref:
         description: Branch, tag or commit of the KMD
-        default: cec5093c52f2f5419e78fdba16728a744fbafd8a
+        default: a011437c00f2d1ca4edd83764f09fc26cb6838e8
 
 permissions:
   contents: write
@@ -24,7 +24,7 @@ env:
   WDK_VERSION: '10.0.26100.0'
   UMD_REPO: Seuj09/wddm-mali-g57
   KMD_REPO: ${{ inputs.kmd_repo || 'Seuj09/wddm-mali-g57' }}
-  KMD_REF: ${{ inputs.kmd_ref || 'cec5093c52f2f5419e78fdba16728a744fbafd8a' }}
+  KMD_REF: ${{ inputs.kmd_ref || 'a011437c00f2d1ca4edd83764f09fc26cb6838e8' }}
 
 jobs:
   kmd:
