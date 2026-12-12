@@ -117,11 +117,12 @@ void MwBc(PCSTR Fmt, ...)
     char text[400];
     va_list ap;
 
-    if (BcKey == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
-        return;
     va_start(ap, Fmt);
     (void)RtlStringCbVPrintfA(text, sizeof(text), Fmt, ap);
     va_end(ap);
+    MwTrace("bc: %s", text);
+    if (BcKey == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
     BcWrite(TRUE, text);
 }
 

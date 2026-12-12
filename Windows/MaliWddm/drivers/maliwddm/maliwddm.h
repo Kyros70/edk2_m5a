@@ -842,6 +842,13 @@ void MwLogHook(void *Owner, PCWSTR Name, ULONG Value);
 NTSTATUS MwRet(MW_ADAPTER *A, PCWSTR Name, NTSTATUS St);
 void MwEnter(MW_ADAPTER *A, PCWSTR Name);
 
+/* trace.c: C:\Windows\maliwddm.log, every line on disk before the call returns */
+void MwTraceInit(PUNICODE_STRING RegistryPath);
+void MwTraceStop(void);
+void MwTraceFlush(void);
+BOOLEAN MwTraceOn(void);
+void MwTrace(PCSTR Fmt, ...);
+
 /* adapter.c: StopDevice's work, from StopDevice and from
  * StopDeviceAndReleasePostDisplayOwnership; once per start. */
 void MwAdapterStop(MW_ADAPTER *A);

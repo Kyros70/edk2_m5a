@@ -51,6 +51,7 @@ void MwLog(MW_ADAPTER *A, PCWSTR Name, ULONG Value)
     OBJECT_ATTRIBUTES oa;
 
     DbgPrintEx(DPFLTR_IHVVIDEO_ID, DPFLTR_ERROR_LEVEL, "maliwddm: %ws = 0x%08x\n", Name, Value);
+    MwTrace("log %ws = 0x%08x", Name, Value);
     if (A == NULL || A->Pdo == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
     if (!NT_SUCCESS(IoOpenDeviceRegistryKey(A->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_WRITE, &key)))
@@ -405,6 +406,7 @@ static NTSTATUS APIENTRY MwStartDevice(IN_CONST_PVOID Context, IN_PDXGK_START_IN
     a->Dxgk = *Dxgk;
     a->Stopped = FALSE;
     /* PHYSICALADAPTERCAPS hands this handle back to dxgkrnl (wddm2x.c). */
+    MwTrace("StartDevice: enter, DeviceHandle %p, interface 0x%x", Dxgk->DeviceHandle, Dxgk->Version);
     MwBc("StartDevice: dxgkrnl DeviceHandle %p, interface version 0x%x", Dxgk->DeviceHandle, Dxgk->Version);
     {
         LARGE_INTEGER hz;
@@ -607,6 +609,7 @@ static VOID APIENTRY MwUnload(VOID)
 {
     MwPcwExit();
     MwBcClose();
+    MwTraceStop();
 }
 
 /* The brightness interface, for an internal panel only (backlight.c). */
@@ -1641,6 +1644,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
     DRIVER_INITIALIZATION_DATA init = {0};
 
+    MwTraceInit(RegistryPath);
     MwDriverObject = DriverObject;     /* the guard's work item (ClkLogWork) */
 
     /* WDDM 1.3 unless the WddmProbe setting asks for another (version.c). */
@@ -1732,7 +1736,10 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
      * driver goes on without them if PCW refuses. */
     MwPcwInit();
     {
-        NTSTATUS st = DxgkInitialize(DriverObject, RegistryPath, &init);
+        NTSTATUS st;
+        MwTrace("DriverEntry: calling DxgkInitialize");
+        st = DxgkInitialize(DriverObject, RegistryPath, &init);
+        MwTrace("DriverEntry: DxgkInitialize returned 0x%08x", (ULONG)st);
         /* No DriverUnload after a failed DriverEntry: nothing of PCW may
          * still point into this image. */
         if (!NT_SUCCESS(st))
