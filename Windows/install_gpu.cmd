@@ -17,8 +17,8 @@ echo Installing the new driver and binding it to the GPU ...
 pnputil /add-driver "%SRC%driver\maliwddm.inf" /install
 pnputil /scan-devices
 echo.
-echo Done. The driver is bound to the GPU; the screen may go black now.
-echo Restart normally (Start, Power, Restart), do not hold the power key.
-echo If the screen stays black after that, wait 5 minutes before holding the power key.
-pause
+echo Done. The driver is bound to the GPU, the screen may go black now.
+echo Restarting cleanly in 20 seconds so you never need to hold the power key.
+shutdown /r /t 20 /c "M5A GPU driver installed, restarting"
+timeout /t 25 /nobreak >nul
 exit /b 0
