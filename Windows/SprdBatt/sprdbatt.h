@@ -58,8 +58,8 @@
 #define SC2730_CHARGER_VBUS_MASK        0x0BE0U /* BIT5|6|7|8|9|11 */
 
 /* SC2730 FGU nominal scaling. M5A DT: sprd,calib-resistance-micro-ohms = 4750, so 1 A = 683*4*4750/20000 = 649 ADC (the X6525 value 1366 was for 10000 uOhm and made the current read 2.1x too small) */
-#define SC2730_FGU_VOLT_1000MV_ADC      683U
-#define SC2730_FGU_CUR_1000MA_ADC       649
+#define SC2730_FGU_VOLT_1000MV_ADC      698U
+#define SC2730_FGU_CUR_1000MA_ADC       663
 #define SC2730_FGU_CUR_BASE_ADC         8192
 
 /* Battery specs from the M5A DT: charge-full-design = 5000 mAh, nominal 3.85V, voltage-min-design 3.45V (names kept from the X6525 driver by Seuj09) */

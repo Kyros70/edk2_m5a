@@ -587,6 +587,20 @@ SprdBattSampleHardware(
         if (save) {
             SprdSaveLastCap(DevExt, saveCap10);
         }
+        {
+            static ULONG trSeq;
+            trSeq++;
+            SprdBattDiagWrite(L"TrSeq", trSeq);
+            SprdBattDiagWrite(L"TrClb", (ULONG)clb);
+            SprdBattDiagWrite(L"TrClbOk", clbOk ? 1U : 0U);
+            SprdBattDiagWrite(L"TrInitClb", (ULONG)DevExt->InitClb);
+            SprdBattDiagWrite(L"TrInitCap10", (ULONG)DevExt->InitCap10);
+            SprdBattDiagWrite(L"TrCap10", (ULONG)cap10);
+            SprdBattDiagWrite(L"TrRawPct", rawPct);
+            SprdBattDiagWrite(L"TrVoltMv", voltMv);
+            SprdBattDiagWrite(L"TrCurMa", (ULONG)curMa);
+            SprdBattDiagWrite(L"TrVbus", vbus ? 1U : 0U);
+        }
     }
 
     return TRUE;
