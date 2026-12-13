@@ -46,7 +46,7 @@
 #define SC27XX_FGU_DEFAULT_CAP          0x0FFFU
 #define SC27XX_FGU_RTC2_RESET_VALUE     0x0A05U
 #define SC27XX_FGU_NORMAL_POWERTON      0x5U
-#define SPRD_BATT_DESIGN_MAH            5000
+#define SPRD_BATT_DESIGN_MAH            5100   /* Android: init_clbcnt 24343569 at 100% = 5100 mAh x 36 x 663 x 2 / 10 */
 #define SPRD_BATT_FGU_SAMPLE_HZ         2
 #define REG_ADI_ARM_FIFO_STS            0x0030U
 #define BIT_ADI_FIFO_FULL               0x00000800U
@@ -114,6 +114,8 @@ typedef struct _SPRD_BATT_EXT {
     LONG                InitCap10;
     LONG                CurCap10;
     LONG                SavedCap10;
+    LONGLONG            LastClbTime;   /* system time of the last counter sample */
+    LONG                JumpCount;     /* counter jumps ignored since start */
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;

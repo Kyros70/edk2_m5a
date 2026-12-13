@@ -201,7 +201,7 @@ SprdAdiWrite32(
 }
 
 static BOOLEAN
-SprdReadClbcnt(
+SprdReadClbcntOnce(
     _In_  PSPRD_BATT_EXT DevExt,
     _Out_ PLONG Out
     )
@@ -214,6 +214,36 @@ SprdReadClbcnt(
     }
     *Out = (LONG)(((ULONG)hi << 16) | (ULONG)lo);
     return TRUE;
+}
+
+/* The ADI bus is shared (Linux takes a hardware spinlock around it, and sprdpwrkey uses it without our lock), and
+ * the 32-bit counter is two 16-bit reads that can straddle a carry. Read it twice back to back and accept it only
+ * when both agree (the counter moves by less than one count in the microseconds between the reads); otherwise a
+ * wrong word becomes a jump of 65536 or more counts. Give up after four tries and skip the counter this round. */
+static BOOLEAN
+SprdReadClbcnt(
+    _In_  PSPRD_BATT_EXT DevExt,
+    _Out_ PLONG Out
+    )
+{
+    ULONG attempt;
+    for (attempt = 0; attempt < 4; attempt++) {
+        LONG a = 0;
+        LONG b = 0;
+        LONGLONG d;
+        if (!SprdReadClbcntOnce(DevExt, &a) || !SprdReadClbcntOnce(DevExt, &b)) {
+            continue;
+        }
+        d = (LONGLONG)(LONG)((ULONG)b - (ULONG)a);
+        if (d < 0) {
+            d = -d;
+        }
+        if (d <= 2048) {
+            *Out = b;
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static VOID
@@ -423,7 +453,15 @@ SprdBattSampleHardware(
         BOOLEAN needInitRead = FALSE;
         BOOLEAN save = FALSE;
         LONG saveCap10 = 0;
+        LARGE_INTEGER nowT;
+        BOOLEAN firstInit = FALSE;
+        LONG implied10 = 0;
+        BOOLEAN jumped = FALSE;
+        LONG jumpD10 = 0;
+        LONG jumpOld = 0;
+        LONG jumpNew = 0;
 
+        KeQuerySystemTime(&nowT);
         ExAcquireFastMutex(&DevExt->StateLock);
         needInitRead = !DevExt->CcInit;
         ExReleaseFastMutex(&DevExt->StateLock);
@@ -495,6 +533,12 @@ SprdBattSampleHardware(
                     DevExt->InitCap10 = start;
                     DevExt->CurCap10 = start;
                     DevExt->CcInit = TRUE;
+                    DevExt->LastClbTime = nowT.QuadPart;
+                    firstInit = TRUE;
+                    /* What the absolute counter says: Android seeds it to capacity x 5100 mAh x 4773.6 counts
+                     * (init_clbcnt 24343569 at 100%), so this is the capacity it still holds, 0.1% units. */
+                    implied10 = (LONG)(((LONGLONG)clb * 10000LL) /
+                        (36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH));
                     if (uaValid && ua1Valid && last0 == start && last1 == start) {
                         DevExt->SavedCap10 = start;
                     } else {
@@ -507,6 +551,35 @@ SprdBattSampleHardware(
                 LONGLONG num = delta * 10000LL;
                 LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
                 LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
+                /* The cell cannot change faster than the current limit allows (3.5 A is 0.19 points per second),
+                 * so a bigger step than that since the last sample is a counter reset or a bad read: keep the
+                 * percentage we show and start counting from here. Logged as ClbJump* in Diag. */
+                {
+                    LONGLONG sec = (nowT.QuadPart - DevExt->LastClbTime) / 10000000LL;
+                    LONGLONG maxD;
+                    if (DevExt->LastClbTime == 0 || sec < 1) {
+                        sec = 1;
+                    }
+                    if (sec > 86400) {
+                        sec = 86400;
+                    }
+                    maxD = 20 + sec / 5;
+                    if (maxD > 1000) {
+                        maxD = 1000;
+                    }
+                    if (d10 > maxD || d10 < -maxD) {
+                        jumped = TRUE;
+                        jumpD10 = (LONG)d10;
+                        jumpOld = DevExt->InitClb;
+                        jumpNew = clb;
+                        DevExt->JumpCount++;
+                        DevExt->InitClb = clb;
+                        DevExt->InitCap10 = cap10;
+                        d10 = 0;
+                        v = (LONGLONG)cap10;
+                    }
+                    DevExt->LastClbTime = nowT.QuadPart;
+                }
                 {
                     LONGLONG lo = (LONGLONG)rawPct * 10LL - 400LL;
                     LONGLONG hi = (LONGLONG)rawPct * 10LL + 400LL;
@@ -600,6 +673,16 @@ SprdBattSampleHardware(
             SprdBattDiagWrite(L"TrVoltMv", voltMv);
             SprdBattDiagWrite(L"TrCurMa", (ULONG)curMa);
             SprdBattDiagWrite(L"TrVbus", vbus ? 1U : 0U);
+            if (firstInit) {
+                SprdBattDiagWrite(L"ClbFirst", (ULONG)clb);
+                SprdBattDiagWrite(L"ClbImplied10", (ULONG)implied10);
+            }
+            if (jumped) {
+                SprdBattDiagWrite(L"ClbJumps", (ULONG)DevExt->JumpCount);
+                SprdBattDiagWrite(L"ClbJumpD10", (ULONG)jumpD10);
+                SprdBattDiagWrite(L"ClbJumpOld", (ULONG)jumpOld);
+                SprdBattDiagWrite(L"ClbJumpNew", (ULONG)jumpNew);
+            }
         }
     }
 
