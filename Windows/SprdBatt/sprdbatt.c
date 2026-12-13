@@ -409,6 +409,7 @@ SprdBattFlushSavedCap(
 {
     BOOLEAN needFlush = FALSE;
     BOOLEAN blocked = FALSE;
+    BOOLEAN tooEarly = FALSE;
     LONG cap10 = 0;
     LONG androidCap = -1;
 
@@ -422,8 +423,11 @@ SprdBattFlushSavedCap(
     }
     if (DevExt->CcInit && DevExt->CurCap10 != DevExt->SavedCap10) {
         cap10 = DevExt->CurCap10;
-        if (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+        if (DevExt->WriteLatched ||
+            (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10)) {
             blocked = TRUE;
+        } else if (((ULONGLONG)KeQueryInterruptTime() - DevExt->StartTime100ns) < SPRD_BATT_WRITE_DELAY_100NS) {
+            tooEarly = TRUE;
         } else {
             DevExt->SavedCap10 = cap10;
             needFlush = TRUE;
@@ -434,9 +438,10 @@ SprdBattFlushSavedCap(
     if (needFlush && DevExt->AdiBase != NULL) {
         SprdSaveLastCap(DevExt, cap10);
     }
-    if (AllowLog && (needFlush || blocked)) {
+    if (AllowLog && (needFlush || blocked || tooEarly)) {
         SprdLog("flush at stop: cap=%d android=%d -> %s", cap10, androidCap,
-                blocked ? "NOT written (more than 15 points below what Android saved)" : "written to the PMIC");
+                blocked ? "NOT written (writes latched off or more than 15 points below what Android saved)" :
+                (tooEarly ? "NOT written (less than 30 s since start)" : "written to the PMIC"));
     }
 }
 
@@ -556,8 +561,11 @@ SprdBattSampleHardware(
         LONG logStart = 0;
         LONG logVolt10 = 0;
         BOOLEAN saveBlocked = FALSE;
+        BOOLEAN saveWaiting = FALSE;
+        BOOLEAN writeDelayOk;
 
         KeQuerySystemTime(&nowT);
+        writeDelayOk = ((ULONGLONG)KeQueryInterruptTime() - DevExt->StartTime100ns) >= SPRD_BATT_WRITE_DELAY_100NS;
         ExAcquireFastMutex(&DevExt->StateLock);
         needInitRead = !DevExt->CcInit;
         ExReleaseFastMutex(&DevExt->StateLock);
@@ -640,6 +648,11 @@ SprdBattSampleHardware(
                     /* What Android last saved: the baseline for the "do not write 15 points lower" rule. */
                     DevExt->AndroidCapValid = (uaValid || ua1Valid);
                     DevExt->AndroidCap10 = uaValid ? last0 : last1;
+                    /* Android said ~100, Windows detects ~80: something is off with this reading, so this
+                     * session never writes the PMIC (the later samples are not allowed to talk it back up). */
+                    if (DevExt->AndroidCapValid && start < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+                        DevExt->WriteLatched = TRUE;
+                    }
                     /* What the absolute counter says: Android seeds it to capacity x 5100 mAh x 4773.6 counts
                      * (init_clbcnt 24343569 at 100%), so this is the capacity it still holds, 0.1% units. */
                     implied10 = (LONG)(((LONGLONG)clb * 10000LL) /
@@ -715,8 +728,11 @@ SprdBattSampleHardware(
                 LONG d = (DevExt->SavedCap10 < 0) ? 1000 : (cap10 - DevExt->SavedCap10);
                 if (d < 0) d = -d;
                 if (d >= 5 && !(cap10 <= 20 && voltMv > 3600U)) {
-                    if (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+                    if (DevExt->WriteLatched ||
+                        (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10)) {
                         saveBlocked = TRUE;
+                    } else if (!writeDelayOk) {
+                        saveWaiting = TRUE;
                     } else {
                         DevExt->SavedCap10 = cap10;
                         saveCap10 = cap10;
@@ -793,9 +809,9 @@ SprdBattSampleHardware(
                 SprdBattDiagWrite(L"ClbJumpNew", (ULONG)jumpNew);
             }
             if (firstInit) {
-                SprdLog("init: USER_AREA=0x%04x USER_AREA1=0x%04x | Android saved: area=%d area1=%d | voltage estimate=%d | start=%d | counter=%d implied=%d | android valid=%u (all in 0.1 percent)",
+                SprdLog("init: USER_AREA=0x%04x USER_AREA1=0x%04x | Android saved: area=%d area1=%d | voltage estimate=%d | start=%d | counter=%d implied=%d | android valid=%u | PMIC writes latched off=%u (all in 0.1 percent)",
                         (ULONG)logUa, (ULONG)logUa1, logLast0, logLast1, logVolt10, logStart, clb, implied10,
-                        (ULONG)DevExt->AndroidCapValid);
+                        (ULONG)DevExt->AndroidCapValid, (ULONG)DevExt->WriteLatched);
             }
             if (jumped) {
                 SprdLog("COUNTER JUMP ignored: step=%d old=%d new=%d total=%d", jumpD10, jumpOld, jumpNew,
@@ -811,7 +827,7 @@ SprdBattSampleHardware(
                         logSeq, voltMv, curMa, vbus ? 1U : 0U, rawPct, ocvMv, clb, DevExt->InitClb,
                         DevExt->InitCap10, cap10, DevExt->SavedCap10,
                         DevExt->AndroidCapValid ? DevExt->AndroidCap10 : -1,
-                        save ? "WRITE" : (saveBlocked ? "BLOCKED(15 below android)" : "-"));
+                        save ? "WRITE" : (saveBlocked ? "BLOCKED(15 below android)" : (saveWaiting ? "WAIT(30s after start)" : "-")));
             }
         }
     }
@@ -1139,7 +1155,8 @@ SprdBattStartDevice(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    SprdLog("=== sprdbatt start: design %u mAh, adc 698/663, writes blocked when 15 points below Android's saved value",
+    DevExt->StartTime100ns = (ULONGLONG)KeQueryInterruptTime();
+    SprdLog("=== sprdbatt start: design %u mAh, adc 698/663; no PMIC write for the first 30 s; no write at all if the first reading is more than 15 points below Android's saved value",
             (ULONG)SPRD_BATT_DESIGN_MAH);
 
     /* Prime initial battery sample and log SC2730 FGU user-area sync */
