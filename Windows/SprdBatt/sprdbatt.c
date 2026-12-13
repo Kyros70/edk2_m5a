@@ -7,6 +7,15 @@
 #include "sprdbatt.h"
 #include <ntstrsafe.h>
 
+/* In ntifs.h, which this WDM driver does not include; exported by ntoskrnl. */
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwFlushBuffersFile(
+    _In_  HANDLE FileHandle,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock
+    );
+
 /* ---- text log: C:\Windows\System32\sprdbatt.log (from Android: /Windows/System32/sprdbatt.log) ----
  * One line per call, opened, written through to disk, flushed and closed, so the last line survives a crash or a
  * power cut. PASSIVE_LEVEL only (a call from anywhere else logs nothing), never under StateLock or AdiLock, and
@@ -560,6 +569,7 @@ SprdBattSampleHardware(
         LONG logLast1 = -1;
         LONG logStart = 0;
         LONG logVolt10 = 0;
+        LONG logCap10 = 0;
         BOOLEAN saveBlocked = FALSE;
         BOOLEAN saveWaiting = FALSE;
         BOOLEAN writeDelayOk;
@@ -740,6 +750,7 @@ SprdBattSampleHardware(
                     }
                 }
             }
+            logCap10 = cap10;
         }
 
         /* Determine Windows BATTERY_STATUS PowerState & signed Rate (mW) */
@@ -793,7 +804,7 @@ SprdBattSampleHardware(
             SprdBattDiagWrite(L"TrClbOk", clbOk ? 1U : 0U);
             SprdBattDiagWrite(L"TrInitClb", (ULONG)DevExt->InitClb);
             SprdBattDiagWrite(L"TrInitCap10", (ULONG)DevExt->InitCap10);
-            SprdBattDiagWrite(L"TrCap10", (ULONG)cap10);
+            SprdBattDiagWrite(L"TrCap10", (ULONG)logCap10);
             SprdBattDiagWrite(L"TrRawPct", rawPct);
             SprdBattDiagWrite(L"TrVoltMv", voltMv);
             SprdBattDiagWrite(L"TrCurMa", (ULONG)curMa);
@@ -825,7 +836,7 @@ SprdBattSampleHardware(
                 logSeq++;
                 SprdLog("s#%u %umV %dmA vbus=%u raw=%u ocv=%umV clb=%d init=%d@%d cap=%d saved=%d android=%d pmic=%s",
                         logSeq, voltMv, curMa, vbus ? 1U : 0U, rawPct, ocvMv, clb, DevExt->InitClb,
-                        DevExt->InitCap10, cap10, DevExt->SavedCap10,
+                        DevExt->InitCap10, logCap10, DevExt->SavedCap10,
                         DevExt->AndroidCapValid ? DevExt->AndroidCap10 : -1,
                         save ? "WRITE" : (saveBlocked ? "BLOCKED(15 below android)" : (saveWaiting ? "WAIT(30s after start)" : "-")));
             }
