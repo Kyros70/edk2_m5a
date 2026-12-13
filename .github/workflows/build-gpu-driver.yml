@@ -198,7 +198,7 @@ jobs:
           Remove-Item C:\t.pfx
           Copy-Item Windows\install_gpu.cmd pkg\
           New-Item -ItemType Directory -Force -Path pkg\tools | Out-Null
-          Copy-Item kmd\tools\* pkg\tools\
+          Copy-Item kmd\tools\* pkg\tools\ -ErrorAction SilentlyContinue
           Copy-Item kmd\symbols pkg\symbols -Recurse -ErrorAction SilentlyContinue
           Get-ChildItem -Recurse pkg | Format-Table FullName, Length
 
