@@ -1,6 +1,6 @@
 name: Build and sign GPU driver (Mali-G57 WDDM, ARM64)
 
-# KMD: by default Seuj09/wddm-mali-g57 at a011437 (cec5093 plus the lag fixes, without the Stage 4 hardware scan-out that blanked the screen). Override with the kmd_repo and kmd_ref inputs, for example Kyros70/wddm-mali-g57 and m5a.
+# KMD: by default Kyros70/wddm-mali-g57 branch a011437-trace = Seuj09 a011437 (cec5093 plus the lag fixes; the RK3576 scan-out, HDMI and DP code is already compiled out) plus the C:\Windows\maliwddm.log trace. Override with the kmd_repo and kmd_ref inputs.
 # UMD: Mesa Panfrost DLLs, device independent, taken from the newest Mesa build of Seuj09/wddm-mali-g57.
 
 on:
@@ -11,10 +11,10 @@ on:
         default: ""
       kmd_repo:
         description: Repository to build the KMD from
-        default: Seuj09/wddm-mali-g57
+        default: Kyros70/wddm-mali-g57
       kmd_ref:
         description: Branch, tag or commit of the KMD
-        default: a011437c00f2d1ca4edd83764f09fc26cb6838e8
+        default: a011437-trace
 
 permissions:
   contents: write
@@ -23,8 +23,8 @@ permissions:
 env:
   WDK_VERSION: '10.0.26100.0'
   UMD_REPO: Seuj09/wddm-mali-g57
-  KMD_REPO: ${{ inputs.kmd_repo || 'Seuj09/wddm-mali-g57' }}
-  KMD_REF: ${{ inputs.kmd_ref || 'a011437c00f2d1ca4edd83764f09fc26cb6838e8' }}
+  KMD_REPO: ${{ inputs.kmd_repo || 'Kyros70/wddm-mali-g57' }}
+  KMD_REF: ${{ inputs.kmd_ref || 'a011437-trace' }}
 
 jobs:
   kmd:
