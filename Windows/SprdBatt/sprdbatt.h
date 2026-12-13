@@ -46,6 +46,7 @@
 #define SC27XX_FGU_DEFAULT_CAP          0x0FFFU
 #define SC27XX_FGU_RTC2_RESET_VALUE     0x0A05U
 #define SC27XX_FGU_NORMAL_POWERTON      0x5U
+#define SPRD_BATT_ANDROID_MAX_DROP10    150    /* never write the PMIC more than 15 points below what Android saved */
 #define SPRD_BATT_DESIGN_MAH            5100   /* Android: init_clbcnt 24343569 at 100% = 5100 mAh x 36 x 663 x 2 / 10 */
 #define SPRD_BATT_FGU_SAMPLE_HZ         2
 #define REG_ADI_ARM_FIFO_STS            0x0030U
@@ -116,6 +117,8 @@ typedef struct _SPRD_BATT_EXT {
     LONG                SavedCap10;
     LONGLONG            LastClbTime;   /* system time of the last counter sample */
     LONG                JumpCount;     /* counter jumps ignored since start */
+    BOOLEAN             AndroidCapValid; /* the user area held a valid Android capacity at start */
+    LONG                AndroidCap10;  /* what Android last saved, 0.1% units */
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;
