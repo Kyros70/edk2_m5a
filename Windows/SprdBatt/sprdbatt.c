@@ -5,6 +5,81 @@
  */
 
 #include "sprdbatt.h"
+#include <ntstrsafe.h>
+
+/* ---- text log: C:\Windows\System32\sprdbatt.log (from Android: /Windows/System32/sprdbatt.log) ----
+ * One line per call, opened, written through to disk, flushed and closed, so the last line survives a crash or a
+ * power cut. PASSIVE_LEVEL only (a call from anywhere else logs nothing), never under StateLock or AdiLock, and
+ * never from the power IRP path (the disk may already be going down there). Cut to zero past 1 MB. */
+#define SPRD_LOG_PATH       L"\\SystemRoot\\System32\\sprdbatt.log"
+#define SPRD_LOG_MAXBYTES   (1024 * 1024)
+#ifndef FILE_WRITE_TO_END_OF_FILE
+#define FILE_WRITE_TO_END_OF_FILE 0xffffffff
+#endif
+
+static KMUTEX gSprdLogMutex;
+
+static VOID
+SprdLog(
+    _In_ PCSTR Fmt,
+    ...
+    )
+{
+    CHAR body[230];
+    CHAR line[300];
+    va_list ap;
+    LARGE_INTEGER sysTime;
+    LARGE_INTEGER localTime;
+    TIME_FIELDS tf;
+    ULONG upMs;
+    UNICODE_STRING name = RTL_CONSTANT_STRING(SPRD_LOG_PATH);
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    FILE_STANDARD_INFORMATION fsi;
+    LARGE_INTEGER off;
+    HANDLE h = NULL;
+    size_t len = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled()) {
+        return;
+    }
+    va_start(ap, Fmt);
+    (VOID)RtlStringCbVPrintfA(body, sizeof(body), Fmt, ap);
+    va_end(ap);
+
+    KeQuerySystemTime(&sysTime);
+    ExSystemTimeToLocalTime(&sysTime, &localTime);
+    RtlTimeToTimeFields(&localTime, &tf);
+    upMs = (ULONG)(KeQueryInterruptTime() / 10000ULL);
+    (VOID)RtlStringCbPrintfA(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u up=%u.%03us %s\r\n",
+                             (ULONG)tf.Year, (ULONG)tf.Month, (ULONG)tf.Day,
+                             (ULONG)tf.Hour, (ULONG)tf.Minute, (ULONG)tf.Second,
+                             upMs / 1000U, upMs % 1000U, body);
+    if (!NT_SUCCESS(RtlStringCbLengthA(line, sizeof(line), &len))) {
+        return;
+    }
+
+    KeWaitForSingleObject(&gSprdLogMutex, Executive, KernelMode, FALSE, NULL);
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(ZwCreateFile(&h, FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
+                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
+                                NULL, 0))) {
+        if (NT_SUCCESS(ZwQueryInformationFile(h, &iosb, &fsi, sizeof(fsi), FileStandardInformation)) &&
+            fsi.EndOfFile.QuadPart > (LONGLONG)SPRD_LOG_MAXBYTES) {
+            FILE_END_OF_FILE_INFORMATION eof;
+            eof.EndOfFile.QuadPart = 0;
+            (VOID)ZwSetInformationFile(h, &iosb, &eof, sizeof(eof), FileEndOfFileInformation);
+        }
+        off.LowPart = FILE_WRITE_TO_END_OF_FILE;
+        off.HighPart = -1;
+        (VOID)ZwWriteFile(h, NULL, NULL, NULL, &iosb, line, (ULONG)len, &off, NULL);
+        (VOID)ZwFlushBuffersFile(h, &iosb);
+        ZwClose(h);
+    }
+    KeReleaseMutex(&gSprdLogMutex, FALSE);
+}
 
 /* 21-point OCV-to-capacity curve, M5A device tree battery/ocv-capacity-table-0 at 25C (read from the running Android DT). Driver by Seuj09/edk2-sprd (X6525), values adapted */
 typedef struct _OCV_POINT {
@@ -328,26 +403,40 @@ SprdSaveLastCap(
 
 static VOID
 SprdBattFlushSavedCap(
-    _In_ PSPRD_BATT_EXT DevExt
+    _In_ PSPRD_BATT_EXT DevExt,
+    _In_ BOOLEAN AllowLog
     )
 {
     BOOLEAN needFlush = FALSE;
+    BOOLEAN blocked = FALSE;
     LONG cap10 = 0;
+    LONG androidCap = -1;
 
     if (KeGetCurrentIrql() > APC_LEVEL) {
         return;
     }
 
     ExAcquireFastMutex(&DevExt->StateLock);
+    if (DevExt->AndroidCapValid) {
+        androidCap = DevExt->AndroidCap10;
+    }
     if (DevExt->CcInit && DevExt->CurCap10 != DevExt->SavedCap10) {
         cap10 = DevExt->CurCap10;
-        DevExt->SavedCap10 = cap10;
-        needFlush = TRUE;
+        if (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+            blocked = TRUE;
+        } else {
+            DevExt->SavedCap10 = cap10;
+            needFlush = TRUE;
+        }
     }
     ExReleaseFastMutex(&DevExt->StateLock);
 
     if (needFlush && DevExt->AdiBase != NULL) {
         SprdSaveLastCap(DevExt, cap10);
+    }
+    if (AllowLog && (needFlush || blocked)) {
+        SprdLog("flush at stop: cap=%d android=%d -> %s", cap10, androidCap,
+                blocked ? "NOT written (more than 15 points below what Android saved)" : "written to the PMIC");
     }
 }
 
@@ -460,6 +549,13 @@ SprdBattSampleHardware(
         LONG jumpD10 = 0;
         LONG jumpOld = 0;
         LONG jumpNew = 0;
+        USHORT logUa = 0;
+        USHORT logUa1 = 0;
+        LONG logLast0 = -1;
+        LONG logLast1 = -1;
+        LONG logStart = 0;
+        LONG logVolt10 = 0;
+        BOOLEAN saveBlocked = FALSE;
 
         KeQuerySystemTime(&nowT);
         ExAcquireFastMutex(&DevExt->StateLock);
@@ -528,6 +624,12 @@ SprdBattSampleHardware(
                 }
 
                 cap10 = start;
+                logUa = ua;
+                logUa1 = ua1;
+                logLast0 = last0;
+                logLast1 = last1;
+                logVolt10 = (LONG)rawPct * 10;
+                logStart = start;
                 if (clbOk) {
                     DevExt->InitClb = clb;
                     DevExt->InitCap10 = start;
@@ -535,6 +637,9 @@ SprdBattSampleHardware(
                     DevExt->CcInit = TRUE;
                     DevExt->LastClbTime = nowT.QuadPart;
                     firstInit = TRUE;
+                    /* What Android last saved: the baseline for the "do not write 15 points lower" rule. */
+                    DevExt->AndroidCapValid = (uaValid || ua1Valid);
+                    DevExt->AndroidCap10 = uaValid ? last0 : last1;
                     /* What the absolute counter says: Android seeds it to capacity x 5100 mAh x 4773.6 counts
                      * (init_clbcnt 24343569 at 100%), so this is the capacity it still holds, 0.1% units. */
                     implied10 = (LONG)(((LONGLONG)clb * 10000LL) /
@@ -610,9 +715,13 @@ SprdBattSampleHardware(
                 LONG d = (DevExt->SavedCap10 < 0) ? 1000 : (cap10 - DevExt->SavedCap10);
                 if (d < 0) d = -d;
                 if (d >= 5 && !(cap10 <= 20 && voltMv > 3600U)) {
-                    DevExt->SavedCap10 = cap10;
-                    saveCap10 = cap10;
-                    save = TRUE;
+                    if (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+                        saveBlocked = TRUE;
+                    } else {
+                        DevExt->SavedCap10 = cap10;
+                        saveCap10 = cap10;
+                        save = TRUE;
+                    }
                 }
             }
         }
@@ -682,6 +791,27 @@ SprdBattSampleHardware(
                 SprdBattDiagWrite(L"ClbJumpD10", (ULONG)jumpD10);
                 SprdBattDiagWrite(L"ClbJumpOld", (ULONG)jumpOld);
                 SprdBattDiagWrite(L"ClbJumpNew", (ULONG)jumpNew);
+            }
+            if (firstInit) {
+                SprdLog("init: USER_AREA=0x%04x USER_AREA1=0x%04x | Android saved: area=%d area1=%d | voltage estimate=%d | start=%d | counter=%d implied=%d | android valid=%u (all in 0.1 percent)",
+                        (ULONG)logUa, (ULONG)logUa1, logLast0, logLast1, logVolt10, logStart, clb, implied10,
+                        (ULONG)DevExt->AndroidCapValid);
+            }
+            if (jumped) {
+                SprdLog("COUNTER JUMP ignored: step=%d old=%d new=%d total=%d", jumpD10, jumpOld, jumpNew,
+                        (LONG)DevExt->JumpCount);
+            }
+            if (!clbOk) {
+                SprdLog("counter read failed (two reads never agreed)");
+            }
+            {
+                static ULONG logSeq;
+                logSeq++;
+                SprdLog("s#%u %umV %dmA vbus=%u raw=%u ocv=%umV clb=%d init=%d@%d cap=%d saved=%d android=%d pmic=%s",
+                        logSeq, voltMv, curMa, vbus ? 1U : 0U, rawPct, ocvMv, clb, DevExt->InitClb,
+                        DevExt->InitCap10, cap10, DevExt->SavedCap10,
+                        DevExt->AndroidCapValid ? DevExt->AndroidCap10 : -1,
+                        save ? "WRITE" : (saveBlocked ? "BLOCKED(15 below android)" : "-"));
             }
         }
     }
@@ -1009,6 +1139,9 @@ SprdBattStartDevice(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    SprdLog("=== sprdbatt start: design %u mAh, adc 698/663, writes blocked when 15 points below Android's saved value",
+            (ULONG)SPRD_BATT_DESIGN_MAH);
+
     /* Prime initial battery sample and log SC2730 FGU user-area sync */
     {
         USHORT uaBefore = 0, ua1Before = 0, uaAfter = 0, ua1After = 0;
@@ -1116,7 +1249,7 @@ SprdBattStopDevice(
     KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
 
     if (DevExt->AdiBase != NULL) {
-        SprdBattFlushSavedCap(DevExt);
+        SprdBattFlushSavedCap(DevExt, TRUE);
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
     }
@@ -1266,7 +1399,7 @@ SprdBattPower(
              irpSp->Parameters.Power.State.SystemState >= PowerSystemSleeping3) ||
             (irpSp->Parameters.Power.Type == DevicePowerState &&
              irpSp->Parameters.Power.State.DeviceState >= PowerDeviceD3)) {
-            SprdBattFlushSavedCap(devExt);
+            SprdBattFlushSavedCap(devExt, FALSE);
         }
     }
 
@@ -1433,6 +1566,7 @@ DriverEntry(
     _In_ PUNICODE_STRING RegistryPath
     )
 {
+    KeInitializeMutex(&gSprdLogMutex, 0);
     gRegPath.Buffer        = gRegPathBuf;
     gRegPath.Length        = 0;
     gRegPath.MaximumLength = sizeof(gRegPathBuf);
