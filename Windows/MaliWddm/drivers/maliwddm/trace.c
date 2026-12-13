@@ -34,6 +34,8 @@
  * The file is appended to across boots and cut to zero when it passes
  * MW_TR_MAXBYTES; a boot stops logging after MW_TR_MAXLINES lines.
  */
+#include <ntddk.h>
+NTSYSAPI NTSTATUS NTAPI ZwFlushBuffersFile(_In_ HANDLE FileHandle, _Out_ PIO_STATUS_BLOCK IoStatusBlock);
 #include "maliwddm.h"
 
 #ifndef MW_BUILD
@@ -62,6 +64,9 @@ static FAST_MUTEX TrFile;
 static HANDLE TrHandle;
 static ULONG TrOpenFails;
 static CHAR TrBuf[8192];
+static KEVENT TrEvent;
+static PETHREAD TrThreadObj;
+static volatile LONG TrStopReq;
 
 BOOLEAN MwTraceOn(void)
 {
@@ -224,8 +229,27 @@ static void TraceDrain(void)
     }
     if (wrote) {
         IO_STATUS_BLOCK iosb;
-        (void)ZwFlushBuffersFile(TrHandle, &iosb);
+        (void)iosb;     /* FILE_WRITE_THROUGH already forced it; no flush request that could stall the boot */
     }
+}
+
+/* The only context that touches the file once the thread runs: the loading
+ * thread never waits on file I/O, so the log cannot be what hangs the boot. */
+static VOID TraceThread(PVOID Ctx)
+{
+    LARGE_INTEGER to;
+
+    UNREFERENCED_PARAMETER(Ctx);
+    to.QuadPart = -2000000;     /* 200 ms */
+    for (;;) {
+        (void)KeWaitForSingleObject(&TrEvent, Executive, KernelMode, FALSE, &to);
+        ExAcquireFastMutex(&TrFile);
+        TraceDrain();
+        ExReleaseFastMutex(&TrFile);
+        if (TrStopReq)
+            break;
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
 /* To disk now, if this context can do file I/O at all. */
@@ -233,6 +257,11 @@ void MwTraceFlush(void)
 {
     if (!TrOn)
         return;
+    if (TrThreadObj != NULL) {
+        if (KeGetCurrentIrql() <= DISPATCH_LEVEL)
+            KeSetEvent(&TrEvent, IO_NO_INCREMENT, FALSE);
+        return;
+    }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled())
         return;
     ExAcquireFastMutex(&TrFile);
@@ -262,7 +291,20 @@ void MwTraceInit(PUNICODE_STRING RegistryPath)
     ExInitializeFastMutex(&TrFile);
     if (TraceSetting(RegistryPath, L"Trace", 1) == 0)
         return;
+    KeInitializeEvent(&TrEvent, SynchronizationEvent, FALSE);
     TrOn = 1;
+    {
+        HANDLE h;
+        OBJECT_ATTRIBUTES oa;
+
+        InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+        if (NT_SUCCESS(PsCreateSystemThread(&h, THREAD_ALL_ACCESS, &oa, NULL, NULL, TraceThread, NULL))) {
+            if (!NT_SUCCESS(ObReferenceObjectByHandle(h, SYNCHRONIZE, *PsThreadType, KernelMode,
+                                                      (PVOID *)&TrThreadObj, NULL)))
+                TrThreadObj = NULL;
+            ZwClose(h);
+        }
+    }
     (void)RtlGetVersion(&vi);
     MwTrace("=== DriverEntry: maliwddm build %u, Windows %u.%u.%u", (ULONG)MW_BUILD,
             vi.dwMajorVersion, vi.dwMinorVersion, vi.dwBuildNumber);
@@ -276,8 +318,15 @@ void MwTraceStop(void)
     if (!TrOn)
         return;
     MwTrace("=== clean unload (dropped %d lines)", TrDropped);
-    MwTraceFlush();
+    if (TrThreadObj != NULL) {
+        TrStopReq = 1;
+        KeSetEvent(&TrEvent, IO_NO_INCREMENT, FALSE);
+        (void)KeWaitForSingleObject(TrThreadObj, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(TrThreadObj);
+        TrThreadObj = NULL;
+    }
     ExAcquireFastMutex(&TrFile);
+    TraceDrain();
     TraceClose();
     ExReleaseFastMutex(&TrFile);
     TrOn = 0;
