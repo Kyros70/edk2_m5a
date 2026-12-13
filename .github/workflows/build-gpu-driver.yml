@@ -196,7 +196,7 @@ jobs:
           & $st sign /fd sha256 /f C:\t.pfx /p $pw "$drv\maliwddm.cat" "$drv\malivop.cat"
           if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
           Remove-Item C:\t.pfx
-          Copy-Item Windows\install_gpu.cmd pkg\
+          Copy-Item Windows\install_gpu.cmd, Windows\install_gpu_offline.cmd pkg\
           New-Item -ItemType Directory -Force -Path pkg\tools | Out-Null
           Copy-Item kmd\tools\* pkg\tools\ -ErrorAction SilentlyContinue
           Copy-Item kmd\symbols pkg\symbols -Recurse -ErrorAction SilentlyContinue
