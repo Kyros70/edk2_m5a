@@ -1,6 +1,6 @@
 name: Build and sign GPU driver (Mali-G57 WDDM, ARM64)
 
-# KMD: by default Kyros70/wddm-mali-g57 branch s5-trace = Seuj09 889c949 (Stage 4 DPU scan-out opt-in, Stage 5 GPU clock boost with rail check and thermal guard) plus the C:\\Windows\\maliwddm.log trace and fixed 60 Hz. Override with the kmd_repo and kmd_ref inputs.
+# KMD: by default Kyros70/wddm-mali-g57 branch master (was s5-scanlog, on top of s5-trace) = Seuj09 889c949 (Stage 4 DPU scan-out opt-in, Stage 5 GPU clock boost with rail check and thermal guard) plus the C:\\Windows\\maliwddm.log trace and fixed 60 Hz. Override with the kmd_repo and kmd_ref inputs.
 # UMD: Mesa Panfrost DLLs, device independent, taken from the newest Mesa build of Seuj09/wddm-mali-g57.
 
 on:
@@ -14,7 +14,7 @@ on:
         default: Kyros70/wddm-mali-g57
       kmd_ref:
         description: Branch, tag or commit of the KMD
-        default: s5-trace
+        default: master
 
 permissions:
   contents: write
@@ -24,7 +24,7 @@ env:
   WDK_VERSION: '10.0.26100.0'
   UMD_REPO: Seuj09/wddm-mali-g57
   KMD_REPO: ${{ inputs.kmd_repo || 'Kyros70/wddm-mali-g57' }}
-  KMD_REF: ${{ inputs.kmd_ref || 's5-trace' }}
+  KMD_REF: ${{ inputs.kmd_ref || 'master' }}
 
 jobs:
   kmd:
