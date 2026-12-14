@@ -122,6 +122,7 @@ typedef struct _SPRD_BATT_EXT {
     LONG                AndroidCap10;  /* what Android last saved, 0.1% units */
     BOOLEAN             WriteLatched;  /* first reading was 15+ points below Android: no PMIC write this session */
     ULONGLONG           StartTime100ns; /* interrupt time at StartDevice, for the 30 s write delay */
+    ULONGLONG           LowVoltSince;  /* interrupt time the voltage first went critical, 0 = not low */
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;
