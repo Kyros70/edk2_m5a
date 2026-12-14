@@ -284,6 +284,40 @@ SprdAdiWrite32(
     return (i < ADI_READ_TIMEOUT_US);
 }
 
+static ULONG
+SprdMedianU32(
+    _Inout_updates_(N) PULONG V,
+    _In_ ULONG N
+    )
+{
+    ULONG i, j;
+    for (i = 1; i < N; i++) {
+        ULONG x = V[i];
+        for (j = i; j > 0 && V[j - 1] > x; j--) {
+            V[j] = V[j - 1];
+        }
+        V[j] = x;
+    }
+    return V[N / 2];
+}
+
+static LONG
+SprdMedianS32(
+    _Inout_updates_(N) PLONG V,
+    _In_ ULONG N
+    )
+{
+    ULONG i, j;
+    for (i = 1; i < N; i++) {
+        LONG x = V[i];
+        for (j = i; j > 0 && V[j - 1] > x; j--) {
+            V[j] = V[j - 1];
+        }
+        V[j] = x;
+    }
+    return V[N / 2];
+}
+
 static BOOLEAN
 SprdReadClbcntOnce(
     _In_  PSPRD_BATT_EXT DevExt,
@@ -460,10 +494,6 @@ SprdBattSampleHardware(
     _Out_ PSPRD_BATT_SAMPLE OutSample
     )
 {
-    ULONG voltSum = 0;
-    ULONG voltCnt = 0;
-    LONG  curSum  = 0;
-    ULONG curCnt  = 0;
     USHORT rawV = 0;
     USHORT rawI = 0;
     USHORT chgStat = 0;
@@ -483,38 +513,41 @@ SprdBattSampleHardware(
 
     RtlZeroMemory(OutSample, sizeof(*OutSample));
 
-    /* Take 4 samples ~100us apart to smooth transient ADC noise */
-    for (i = 0; i < 4; i++) {
-        if (SprdAdiRead16(DevExt, SC2730_FGU_VOLTAGE, &rawV) &&
-            rawV != 0 && rawV != 0xFFFFU) {
-            voltSum += (ULONG)rawV;
-            voltCnt++;
+    /* Seven reads ~100 us apart and the MEDIAN, not the mean. The ADI bus is shared, and a read now and then
+     * returns a wild word: the log showed one sample at 2735 mV among readings near 3600 mV, which snapped the
+     * battery to 0% and shut Windows down. A median ignores up to three bad reads out of seven. */
+    {
+        ULONG vS[7];
+        LONG iS[7];
+        ULONG vN = 0;
+        ULONG iN = 0;
+        for (i = 0; i < 7; i++) {
+            if (SprdAdiRead16(DevExt, SC2730_FGU_VOLTAGE, &rawV) &&
+                rawV != 0 && rawV != 0xFFFFU) {
+                vS[vN++] = (ULONG)rawV;
+            }
+            if (SprdAdiRead16(DevExt, SC2730_FGU_CURRENT, &rawI) &&
+                rawI != 0xFFFFU) {
+                iS[iN++] = (LONG)rawI - SC2730_FGU_CUR_BASE_ADC;
+            }
+            if (i < 6) {
+                KeStallExecutionProcessor(100);
+            }
         }
-        if (SprdAdiRead16(DevExt, SC2730_FGU_CURRENT, &rawI) &&
-            rawI != 0xFFFFU) {
-            curSum += ((LONG)rawI - SC2730_FGU_CUR_BASE_ADC);
-            curCnt++;
+        if (vN < 3) {
+            return FALSE;
         }
-        if (i < 3) {
-            KeStallExecutionProcessor(100);
+        avgVoltRaw = SprdMedianU32(vS, vN);
+        if (iN > 0) {
+            avgCurRaw = SprdMedianS32(iS, iN);
+            curMa = (avgCurRaw * 1000) / SC2730_FGU_CUR_1000MA_ADC;
+        } else {
+            curMa = 0;
         }
     }
-
-    if (voltCnt == 0) {
-        return FALSE;
-    }
-
-    avgVoltRaw = (voltSum + voltCnt / 2U) / voltCnt;
     voltMv = (avgVoltRaw * 1000U + SC2730_FGU_VOLT_1000MV_ADC / 2U) / SC2730_FGU_VOLT_1000MV_ADC;
     if (voltMv < 2500U || voltMv > 5000U) {
         return FALSE;
-    }
-
-    if (curCnt > 0) {
-        avgCurRaw = curSum / (LONG)curCnt;
-        curMa = (avgCurRaw * 1000) / SC2730_FGU_CUR_1000MA_ADC;
-    } else {
-        curMa = 0;
     }
 
     if (curMa > 3500 || curMa < -3500) {
@@ -572,6 +605,7 @@ SprdBattSampleHardware(
         LONG logCap10 = 0;
         BOOLEAN saveBlocked = FALSE;
         BOOLEAN saveWaiting = FALSE;
+        BOOLEAN lowVoltSustained = FALSE;
         BOOLEAN writeDelayOk;
 
         KeQuerySystemTime(&nowT);
@@ -717,7 +751,21 @@ SprdBattSampleHardware(
                 if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
                     v = 1000;
                 }
-                if (!vbus && voltMv <= X6525_CRITICAL_VOLTAGE_MV && (LONGLONG)rawPct * 10LL < v) {
+                /* Low voltage counts only when it STAYS low for 15 s: one bad reading must not snap to 0%. */
+                if (!vbus && voltMv <= X6525_CRITICAL_VOLTAGE_MV) {
+                    if (DevExt->LowVoltSince == 0) {
+                        DevExt->LowVoltSince = (ULONGLONG)KeQueryInterruptTime();
+                    }
+                    lowVoltSustained = ((ULONGLONG)KeQueryInterruptTime() - DevExt->LowVoltSince) >= 150000000ULL;
+                } else {
+                    DevExt->LowVoltSince = 0;
+                }
+                if (lowVoltSustained && (LONGLONG)rawPct * 10LL < v) {
+                    v = (LONGLONG)rawPct * 10LL;
+                }
+                /* A healthy voltage (3.6 V or more) and a counter result 15 points below what it says: the counter
+                 * or its anchor is wrong (a stuck 0% after a bad reading), so take the voltage estimate. */
+                if (voltMv >= 3600U && v < (LONGLONG)rawPct * 10LL - 150LL) {
                     v = (LONGLONG)rawPct * 10LL;
                 }
                 if (v < 0) v = 0;
@@ -775,7 +823,7 @@ SprdBattSampleHardware(
             if (rateMw > 0) {
                 rateMw = -rateMw;
             }
-            if (voltMv < X6525_CRITICAL_VOLTAGE_MV) {
+            if (lowVoltSustained) {
                 state |= BATTERY_CRITICAL;
             }
         }
