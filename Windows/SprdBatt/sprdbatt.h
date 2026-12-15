@@ -48,7 +48,8 @@
 #define SC27XX_FGU_NORMAL_POWERTON      0x5U
 #define SPRD_BATT_WRITE_DELAY_100NS     (30ULL * 10000000ULL)   /* no PMIC write in the first 30 s after start */
 #define SPRD_BATT_ANDROID_MAX_DROP10    150    /* never write the PMIC more than 15 points below what Android saved */
-#define SPRD_BATT_DESIGN_MAH            5100   /* Android: init_clbcnt 24343569 at 100% = 5100 mAh x 36 x 663 x 2 / 10 */
+#define SPRD_BATT_DESIGN_MAH            5000   /* Android: init_clbcnt / init_cap = 23868 counts per 0.1% = 5000 mAh x 36 x 663 x 2 / 10 / 1000 */
+#define SPRD_BATT_ANDROID_FLOOR10       165    /* tracker capacity (0.1%) Android shows as 0% */
 #define SPRD_BATT_FGU_SAMPLE_HZ         2
 #define REG_ADI_ARM_FIFO_STS            0x0030U
 #define BIT_ADI_FIFO_FULL               0x00000800U
