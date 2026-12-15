@@ -28,6 +28,9 @@ ZwFlushBuffersFile(
 
 static KMUTEX gSprdLogMutex;
 
+static LONG SprdTrkToDisp(_In_ LONG Trk10);
+static LONG SprdDispToTrk(_In_ LONG Disp10);
+
 static VOID
 SprdLog(
     _In_ PCSTR Fmt,
@@ -284,6 +287,34 @@ SprdAdiWrite32(
     return (i < ADI_READ_TIMEOUT_US);
 }
 
+/* Android keeps a "tracker" capacity (its coulomb counter, which IS the counter register divided by the scale below)
+ * and shows a rescaled one: 0% at tracker 16.5%, 100% at 100% (fitted on three of your boots: shown 31.4/26.2/22.2
+ * against tracker 42.6/38.4/35.1; the counter agrees with the tracker to within a point). */
+static LONG
+SprdTrkToDisp(
+    _In_ LONG Trk10
+    )
+{
+    LONGLONG num = ((LONGLONG)Trk10 - SPRD_BATT_ANDROID_FLOOR10) * 1000LL;
+    LONGLONG den = 1000LL - SPRD_BATT_ANDROID_FLOOR10;
+    LONGLONG d = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
+    if (d < 0) d = 0;
+    if (d > 1000) d = 1000;
+    return (LONG)d;
+}
+
+static LONG
+SprdDispToTrk(
+    _In_ LONG Disp10
+    )
+{
+    LONGLONG t;
+    if (Disp10 < 0) Disp10 = 0;
+    if (Disp10 > 1000) Disp10 = 1000;
+    t = SPRD_BATT_ANDROID_FLOOR10 + ((LONGLONG)Disp10 * (1000LL - SPRD_BATT_ANDROID_FLOOR10) + 500LL) / 1000LL;
+    return (LONG)t;
+}
+
 static ULONG
 SprdMedianU32(
     _Inout_updates_(N) PULONG V,
@@ -397,10 +428,12 @@ SprdFguWriteUserAreaLocked(
 static VOID
 SprdSaveLastCap(
     _In_ PSPRD_BATT_EXT DevExt,
-    _In_ LONG Cap10
+    _In_ LONG Cap10,
+    _In_ LONG Trk10
     )
 {
     USHORT capEnc;
+    USHORT trkEnc;
     USHORT uaStatus = 0;
     USHORT uaMask;
     USHORT uaVal;
@@ -411,8 +444,16 @@ SprdSaveLastCap(
         Cap10 = 1000;
     }
 
+    if (Trk10 < 0) {
+        Trk10 = 0;
+    } else if (Trk10 > 1000) {
+        Trk10 = 1000;
+    }
+
     capEnc = (USHORT)((((ULONG)Cap10 / 10U) & 0xFFU) |
                       ((((ULONG)Cap10 % 10U) & 0xFU) << 8));
+    trkEnc = (USHORT)((((ULONG)Trk10 / 10U) & 0xFFU) |
+                      ((((ULONG)Trk10 % 10U) & 0xFU) << 8));
 
     ExAcquireFastMutex(&DevExt->AdiLock);
     if (DevExt->AdiBase != NULL) {
@@ -438,7 +479,7 @@ SprdSaveLastCap(
             SC2730_FGU_USER_AREA_SET1,
             SC2730_FGU_USER_AREA_CLEAR1,
             SC27XX_FGU_CAP_AREA_MASK,
-            capEnc
+            trkEnc
         );
     }
     ExReleaseFastMutex(&DevExt->AdiLock);
@@ -481,7 +522,7 @@ SprdBattFlushSavedCap(
     ExReleaseFastMutex(&DevExt->StateLock);
 
     if (needFlush && DevExt->AdiBase != NULL) {
-        SprdSaveLastCap(DevExt, cap10);
+        SprdSaveLastCap(DevExt, cap10, SprdDispToTrk(cap10));
     }
     if (AllowLog && (needFlush || blocked || tooEarly)) {
         SprdLog("flush at stop: cap=%d android=%d -> %s", cap10, androidCap,
@@ -605,6 +646,8 @@ SprdBattSampleHardware(
         LONG logStart = 0;
         LONG logVolt10 = 0;
         LONG logCap10 = 0;
+        LONG logSrc = 0;
+        LONG logTrk = 0;
         BOOLEAN saveBlocked = FALSE;
         BOOLEAN saveWaiting = FALSE;
         BOOLEAN lowVoltSustained = FALSE;
@@ -663,23 +706,32 @@ SprdBattSampleHardware(
                     }
                 }
 
-                /* Plugged in and charging, the terminal voltage reads far above the open-circuit voltage (the log
-                 * showed 3917 mV at 205 mA, an "estimate" of 54% for a cell Android had at 22%), so the voltage
-                 * estimate means nothing then: start from what Android saved. */
+                /* Start exactly where Android is. Its tracker is the coulomb counter itself, so when the counter
+                 * agrees with the tracker Android saved (user area 1) the counter was seeded by Android and keeps
+                 * counting while Windows runs: show what it says now. If the counter was reset (it reads near 0
+                 * after a cold power-off) start from the percentage Android last showed (user area) and count from
+                 * there. The voltage estimate is only the last resort when Android saved nothing usable. */
                 {
-                    BOOLEAN chargingNow = (vbus && curMa > 50);
-                    if (uaValid) {
-                        LONG diff = last0 - start;
-                        if (diff < 0) diff = -diff;
-                        if (chargingNow || diff <= 150) {
-                            start = last0;
-                        }
+                    LONG trkAbs = (LONG)(((LONGLONG)clb * 10000LL) /
+                        (36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH));
+                    BOOLEAN seeded = FALSE;
+                    if (clbOk && ua1Valid && clb > 0) {
+                        LONG dd = trkAbs - last1;
+                        if (dd < 0) dd = -dd;
+                        seeded = (dd <= 100);
+                    }
+                    logTrk = trkAbs;
+                    if (seeded) {
+                        start = SprdTrkToDisp(trkAbs);
+                        logSrc = 1;
+                    } else if (uaValid) {
+                        start = last0;
+                        logSrc = 2;
                     } else if (ua1Valid) {
-                        LONG diff1 = last1 - start;
-                        if (diff1 < 0) diff1 = -diff1;
-                        if (chargingNow || diff1 <= 150) {
-                            start = last1;
-                        }
+                        start = SprdTrkToDisp(last1);
+                        logSrc = 3;
+                    } else {
+                        logSrc = 4;
                     }
                 }
 
@@ -699,7 +751,7 @@ SprdBattSampleHardware(
                     firstInit = TRUE;
                     /* What Android last saved: the baseline for the "do not write 15 points lower" rule. */
                     DevExt->AndroidCapValid = (uaValid || ua1Valid);
-                    DevExt->AndroidCap10 = uaValid ? last0 : last1;
+                    DevExt->AndroidCap10 = uaValid ? last0 : SprdTrkToDisp(last1);
                     /* Android said ~100, Windows detects ~80: something is off with this reading, so this
                      * session never writes the PMIC (the later samples are not allowed to talk it back up). */
                     if (DevExt->AndroidCapValid &&
@@ -709,8 +761,7 @@ SprdBattSampleHardware(
                     }
                     /* What the absolute counter says: Android seeds it to capacity x 5100 mAh x 4773.6 counts
                      * (init_clbcnt 24343569 at 100%), so this is the capacity it still holds, 0.1% units. */
-                    implied10 = (LONG)(((LONGLONG)clb * 10000LL) /
-                        (36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH));
+                    implied10 = SprdTrkToDisp(logTrk);
                     if (uaValid && ua1Valid && last0 == start && last1 == start) {
                         DevExt->SavedCap10 = start;
                     } else {
@@ -719,8 +770,9 @@ SprdBattSampleHardware(
                 }
             } else if (clbOk) {
                 LONGLONG delta = (LONGLONG)(LONG)((ULONG)clb - (ULONG)DevExt->InitClb);
-                LONGLONG den = 36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH;
-                LONGLONG num = delta * 10000LL;
+                LONGLONG den = 36LL * SPRD_BATT_FGU_SAMPLE_HZ * SC2730_FGU_CUR_1000MA_ADC * SPRD_BATT_DESIGN_MAH *
+                               (1000LL - SPRD_BATT_ANDROID_FLOOR10);
+                LONGLONG num = delta * 10000LL * 1000LL;
                 LONGLONG d10 = (num >= 0) ? (num + den / 2) / den : (num - den / 2) / den;
                 LONGLONG v = (LONGLONG)DevExt->InitCap10 + d10;
                 /* The cell cannot change faster than the current limit allows (3.5 A is 0.19 points per second),
@@ -752,18 +804,12 @@ SprdBattSampleHardware(
                     }
                     DevExt->LastClbTime = nowT.QuadPart;
                 }
-                {
-                    LONGLONG lo = (LONGLONG)rawPct * 10LL - 400LL;
-                    LONGLONG hi = (LONGLONG)rawPct * 10LL + 400LL;
-                    if (v < lo) v = lo;
-                    if (v > hi) v = hi;
-                }
+                /* Charger finished: Android calls it full too. */
                 if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
                     v = 1000;
                 }
-                /* Low voltage counts only when it STAYS low for 15 s, and it is the open-circuit estimate that has to
-                 * be low: at 1.2 A the terminal voltage sags to 3.39 V on a cell that is at 25% (the log showed the
-                 * percentage snapping from 26 to 11 on exactly that sag). */
+                /* Only the "critical" flag looks at the voltage now (3.45 V open-circuit for 15 s, the design
+                 * minimum); the percentage is Android's counter alone, no voltage clamp, no snapping. */
                 if (!vbus && ocvMv <= X6525_CRITICAL_VOLTAGE_MV) {
                     if (DevExt->LowVoltSince == 0) {
                         DevExt->LowVoltSince = (ULONGLONG)KeQueryInterruptTime();
@@ -771,14 +817,6 @@ SprdBattSampleHardware(
                     lowVoltSustained = ((ULONGLONG)KeQueryInterruptTime() - DevExt->LowVoltSince) >= 150000000ULL;
                 } else {
                     DevExt->LowVoltSince = 0;
-                }
-                if (lowVoltSustained && (LONGLONG)rawPct * 10LL < v) {
-                    v = (LONGLONG)rawPct * 10LL;
-                }
-                /* A healthy voltage (3.6 V or more) and a counter result 15 points below what it says: the counter
-                 * or its anchor is wrong (a stuck 0% after a bad reading), so take the voltage estimate. */
-                if (!vbus && voltMv >= 3600U && v < (LONGLONG)rawPct * 10LL - 150LL) {
-                    v = (LONGLONG)rawPct * 10LL;
                 }
                 if (v < 0) v = 0;
                 if (v > 1000) v = 1000;
@@ -856,7 +894,7 @@ SprdBattSampleHardware(
         ExReleaseFastMutex(&DevExt->StateLock);
 
         if (save) {
-            SprdSaveLastCap(DevExt, saveCap10);
+            SprdSaveLastCap(DevExt, saveCap10, SprdDispToTrk(saveCap10));
         }
         {
             static ULONG trSeq;
@@ -882,9 +920,9 @@ SprdBattSampleHardware(
                 SprdBattDiagWrite(L"ClbJumpNew", (ULONG)jumpNew);
             }
             if (firstInit) {
-                SprdLog("init: USER_AREA=0x%04x USER_AREA1=0x%04x | Android saved: area=%d area1=%d | voltage estimate=%d | start=%d | counter=%d implied=%d | android valid=%u | PMIC writes latched off=%u (all in 0.1 percent)",
+                SprdLog("init: USER_AREA=0x%04x USER_AREA1=0x%04x | Android saved: area=%d area1=%d | voltage estimate=%d | start=%d | counter=%d implied=%d | android valid=%u | PMIC writes latched off=%u | start source=%d (1 counter, 2 area, 3 area1, 4 voltage) counter-tracker=%d (all in 0.1 percent)",
                         (ULONG)logUa, (ULONG)logUa1, logLast0, logLast1, logVolt10, logStart, clb, implied10,
-                        (ULONG)DevExt->AndroidCapValid, (ULONG)DevExt->WriteLatched);
+                        (ULONG)DevExt->AndroidCapValid, (ULONG)DevExt->WriteLatched, logSrc, logTrk);
             }
             if (jumped) {
                 SprdLog("COUNTER JUMP ignored: step=%d old=%d new=%d total=%d", jumpD10, jumpOld, jumpNew,
