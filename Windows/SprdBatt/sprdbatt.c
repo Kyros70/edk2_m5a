@@ -52,6 +52,9 @@ SprdLog(
     HANDLE h = NULL;
     size_t len = 0;
 
+    if (!SPRD_BATT_LOGGING) {
+        return;
+    }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled()) {
         return;
     }
@@ -152,6 +155,9 @@ SprdBattDiagWrite(
     HANDLE hKey = NULL;
     ULONG disp = 0;
 
+    if (!SPRD_BATT_LOGGING) {
+        return;
+    }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
     }
