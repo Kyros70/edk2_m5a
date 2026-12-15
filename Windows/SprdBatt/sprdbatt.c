@@ -467,7 +467,9 @@ SprdBattFlushSavedCap(
     if (DevExt->CcInit && DevExt->CurCap10 != DevExt->SavedCap10) {
         cap10 = DevExt->CurCap10;
         if (DevExt->WriteLatched ||
-            (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10)) {
+            (DevExt->AndroidCapValid &&
+             (cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10 ||
+              cap10 > DevExt->AndroidCap10 + SPRD_BATT_ANDROID_MAX_DROP10))) {
             blocked = TRUE;
         } else if (((ULONGLONG)KeQueryInterruptTime() - DevExt->StartTime100ns) < SPRD_BATT_WRITE_DELAY_100NS) {
             tooEarly = TRUE;
@@ -483,7 +485,7 @@ SprdBattFlushSavedCap(
     }
     if (AllowLog && (needFlush || blocked || tooEarly)) {
         SprdLog("flush at stop: cap=%d android=%d -> %s", cap10, androidCap,
-                blocked ? "NOT written (writes latched off or more than 15 points below what Android saved)" :
+                blocked ? "NOT written (writes latched off or more than 15 points from what Android saved)" :
                 (tooEarly ? "NOT written (less than 30 s since start)" : "written to the PMIC"));
     }
 }
@@ -661,17 +663,23 @@ SprdBattSampleHardware(
                     }
                 }
 
-                if (uaValid) {
-                    LONG diff = last0 - start;
-                    if (diff < 0) diff = -diff;
-                    if (diff <= 150) {
-                        start = last0;
-                    }
-                } else if (ua1Valid) {
-                    LONG diff1 = last1 - start;
-                    if (diff1 < 0) diff1 = -diff1;
-                    if (diff1 <= 150) {
-                        start = last1;
+                /* Plugged in and charging, the terminal voltage reads far above the open-circuit voltage (the log
+                 * showed 3917 mV at 205 mA, an "estimate" of 54% for a cell Android had at 22%), so the voltage
+                 * estimate means nothing then: start from what Android saved. */
+                {
+                    BOOLEAN chargingNow = (vbus && curMa > 50);
+                    if (uaValid) {
+                        LONG diff = last0 - start;
+                        if (diff < 0) diff = -diff;
+                        if (chargingNow || diff <= 150) {
+                            start = last0;
+                        }
+                    } else if (ua1Valid) {
+                        LONG diff1 = last1 - start;
+                        if (diff1 < 0) diff1 = -diff1;
+                        if (chargingNow || diff1 <= 150) {
+                            start = last1;
+                        }
                     }
                 }
 
@@ -694,7 +702,9 @@ SprdBattSampleHardware(
                     DevExt->AndroidCap10 = uaValid ? last0 : last1;
                     /* Android said ~100, Windows detects ~80: something is off with this reading, so this
                      * session never writes the PMIC (the later samples are not allowed to talk it back up). */
-                    if (DevExt->AndroidCapValid && start < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10) {
+                    if (DevExt->AndroidCapValid &&
+                        (start < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10 ||
+                         start > DevExt->AndroidCap10 + SPRD_BATT_ANDROID_MAX_DROP10)) {
                         DevExt->WriteLatched = TRUE;
                     }
                     /* What the absolute counter says: Android seeds it to capacity x 5100 mAh x 4773.6 counts
@@ -751,8 +761,10 @@ SprdBattSampleHardware(
                 if (vbus && cap10 >= 950 && voltMv >= 4300U && curMa >= 0 && curMa <= 120) {
                     v = 1000;
                 }
-                /* Low voltage counts only when it STAYS low for 15 s: one bad reading must not snap to 0%. */
-                if (!vbus && voltMv <= X6525_CRITICAL_VOLTAGE_MV) {
+                /* Low voltage counts only when it STAYS low for 15 s, and it is the open-circuit estimate that has to
+                 * be low: at 1.2 A the terminal voltage sags to 3.39 V on a cell that is at 25% (the log showed the
+                 * percentage snapping from 26 to 11 on exactly that sag). */
+                if (!vbus && ocvMv <= X6525_CRITICAL_VOLTAGE_MV) {
                     if (DevExt->LowVoltSince == 0) {
                         DevExt->LowVoltSince = (ULONGLONG)KeQueryInterruptTime();
                     }
@@ -765,7 +777,7 @@ SprdBattSampleHardware(
                 }
                 /* A healthy voltage (3.6 V or more) and a counter result 15 points below what it says: the counter
                  * or its anchor is wrong (a stuck 0% after a bad reading), so take the voltage estimate. */
-                if (voltMv >= 3600U && v < (LONGLONG)rawPct * 10LL - 150LL) {
+                if (!vbus && voltMv >= 3600U && v < (LONGLONG)rawPct * 10LL - 150LL) {
                     v = (LONGLONG)rawPct * 10LL;
                 }
                 if (v < 0) v = 0;
@@ -787,7 +799,9 @@ SprdBattSampleHardware(
                 if (d < 0) d = -d;
                 if (d >= 5 && !(cap10 <= 20 && voltMv > 3600U)) {
                     if (DevExt->WriteLatched ||
-                        (DevExt->AndroidCapValid && cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10)) {
+                        (DevExt->AndroidCapValid &&
+                         (cap10 < DevExt->AndroidCap10 - SPRD_BATT_ANDROID_MAX_DROP10 ||
+                          cap10 > DevExt->AndroidCap10 + SPRD_BATT_ANDROID_MAX_DROP10))) {
                         saveBlocked = TRUE;
                     } else if (!writeDelayOk) {
                         saveWaiting = TRUE;
@@ -886,7 +900,7 @@ SprdBattSampleHardware(
                         logSeq, voltMv, curMa, vbus ? 1U : 0U, rawPct, ocvMv, clb, DevExt->InitClb,
                         DevExt->InitCap10, logCap10, DevExt->SavedCap10,
                         DevExt->AndroidCapValid ? DevExt->AndroidCap10 : -1,
-                        save ? "WRITE" : (saveBlocked ? "BLOCKED(15 below android)" : (saveWaiting ? "WAIT(30s after start)" : "-")));
+                        save ? "WRITE" : (saveBlocked ? "BLOCKED(15+ from android)" : (saveWaiting ? "WAIT(30s after start)" : "-")));
             }
         }
     }
@@ -1215,7 +1229,7 @@ SprdBattStartDevice(
     }
 
     DevExt->StartTime100ns = (ULONGLONG)KeQueryInterruptTime();
-    SprdLog("=== sprdbatt start: design %u mAh, adc 698/663; no PMIC write for the first 30 s; no write at all if the first reading is more than 15 points below Android's saved value",
+    SprdLog("=== sprdbatt start: design %u mAh, adc 698/663; no PMIC write for the first 30 s; no write at all if the first reading is more than 15 points from Android's saved value",
             (ULONG)SPRD_BATT_DESIGN_MAH);
 
     /* Prime initial battery sample and log SC2730 FGU user-area sync */
