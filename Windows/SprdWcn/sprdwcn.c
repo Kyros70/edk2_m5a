@@ -183,10 +183,17 @@ static VOID DeleteFileByPath(PCWSTR Path)
 {
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Oa;
+    IO_STATUS_BLOCK Io;
+    HANDLE H;
 
     RtlInitUnicodeString(&Name, Path);
     InitializeObjectAttributes(&Oa, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    ZwDeleteFile(&Oa);
+    if (NT_SUCCESS(ZwCreateFile(&H, DELETE | SYNCHRONIZE, &Oa, &Io, NULL, FILE_ATTRIBUTE_NORMAL,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+                                FILE_DELETE_ON_CLOSE | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                                NULL, 0))) {
+        ZwClose(H);
+    }
 }
 
 /* reads the whole firmware into non-paged memory; *Size in bytes */
