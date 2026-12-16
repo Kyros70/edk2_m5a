@@ -1,0 +1,44 @@
+# SprdWcnDxe.inf
+#
+#  Boots the integrated Marlin/SC2355 WCN (BT/WiFi) core on UMS9230.
+#
+#  SPDX-License-Identifier: GPL-2.0-only
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = SprdWcnDxe
+  FILE_GUID                      = d55ab754-0a27-4653-907b-ed8d1a8db146
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SprdWcnEntryPoint
+
+[Sources]
+  SprdWcnDxe.c
+  SprdAdi.c
+  SprdAdi.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Spreadtrum/SprdPkg/SprdPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  MemoryAllocationLib
+  BaseMemoryLib
+  IoLib
+  BaseLib
+  DebugLib
+  UefiLib
+
+[Protocols]
+  gEfiSimpleFileSystemProtocolGuid
+  gSprdGpioProtocolGuid
+
+[Guids]
+  gEfiEventReadyToBootGuid
+  gEfiFileInfoGuid
+
+[Depex]
+  TRUE
