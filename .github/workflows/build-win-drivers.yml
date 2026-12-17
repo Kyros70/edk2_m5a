@@ -143,6 +143,7 @@ jobs:
             }
           }
           Copy-Item Windows\install_m5a_drivers.cmd C:\pkg\
+          Copy-Item Windows\install_sprdwcn_signed.cmd C:\pkg\
           Get-ChildItem C:\pkg | Format-Table Name, Length
 
       - name: Publish signed package
@@ -155,4 +156,4 @@ jobs:
           if ($LASTEXITCODE -eq 0) { gh release delete m5a-drivers-signed --yes --cleanup-tag }
           $ErrorActionPreference = "Stop"
           $files = Get-ChildItem C:\pkg\* | ForEach-Object { $_.FullName }
-          gh release create m5a-drivers-signed @files --title "M5A Windows drivers, signed package" --notes "Copy all files to one folder in Windows, run install_m5a_drivers.cmd as administrator, reboot."
+          gh release create m5a-drivers-signed @files --title "M5A Windows drivers, signed package" --notes "Copy all files to one folder in Windows, run install_m5a_drivers.cmd as administrator, reboot. WiFi only: install_sprdwcn_signed.cmd."
