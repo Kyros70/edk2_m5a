@@ -22,19 +22,12 @@
  * mappings. Only aligned 32-bit READ/WRITE_REGISTER_ULONG here.
  */
 #include <ntddk.h>
+#include "sprdwcn.h"
 
-#define LOG_KEY        L"\\Registry\\Machine\\SOFTWARE\\SprdWcn"
 #define FW_PATH        L"\\SystemRoot\\System32\\drivers\\wcnmodem.bin"
 #define DISABLE_PATH   L"\\SystemRoot\\System32\\drivers\\wcn.disable"
 #define RETRY_PATH     L"\\SystemRoot\\System32\\drivers\\wcn.retry"
-#define TAG            'nCWS'
 
-#define WCN_MEM_BASE        0x87000000ULL
-#define WCN_FW_MAX          0x00240000UL
-#define WCN_SMEM_BASE       0x87240000ULL
-#define WCN_SYNC_BASE       0x877fdc00ULL
-#define WCN_SYNC_SIZE       0x2000UL
-#define WCN_BOOT_MAGIC      0xf0f0f0ffUL
 
 #define PA_ADI              0x64200000ULL
 #define PA_AP_GPIO          0x641b0000ULL
@@ -82,13 +75,7 @@
 #define BTWF_SYS_RST_MASK   0x55UL
 #define BTWF_DS_MASK        0x100cUL
 
-typedef struct _WCN_EXT {
-    PDEVICE_OBJECT Next;
-    PKTHREAD       Thread;
-    volatile LONG  Stopping;
-    PUCHAR         Adi, Gpio, Pmu, AonApb, PubApb, WcnAonApb, WcnAonAhb, WcnBtwfAhb;
-    PUCHAR         FwMem, Smem, Sync, SyncBase;
-} WCN_EXT, *PWCN_EXT;
+
 
 static HANDLE g_Key;
 
@@ -108,7 +95,7 @@ static VOID OpenLog(VOID)
     }
 }
 
-static VOID SetVal(PCWSTR Name, ULONG Type, PVOID Data, ULONG Len)
+VOID SetVal(PCWSTR Name, ULONG Type, PVOID Data, ULONG Len)
 {
     UNICODE_STRING V;
     if (g_Key == NULL) return;
@@ -116,12 +103,12 @@ static VOID SetVal(PCWSTR Name, ULONG Type, PVOID Data, ULONG Len)
     ZwSetValueKey(g_Key, &V, 0, Type, Data, Len);
 }
 
-static VOID LogVal(PCWSTR Name, ULONG V)
+VOID LogVal(PCWSTR Name, ULONG V)
 {
     SetVal(Name, REG_DWORD, &V, sizeof(V));
 }
 
-static VOID LogBin(PCWSTR Name, PVOID P, ULONG Len)
+VOID LogBin(PCWSTR Name, PVOID P, ULONG Len)
 {
     SetVal(Name, REG_BINARY, P, Len);
 }
@@ -134,7 +121,7 @@ static VOID DelVal(PCWSTR Name)
     ZwDeleteValueKey(g_Key, &V);
 }
 
-static BOOLEAN ReadDword(PCWSTR Name, PULONG Out)
+BOOLEAN ReadDword(PCWSTR Name, PULONG Out)
 {
     UNICODE_STRING V;
     UCHAR Buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 8];
@@ -159,7 +146,7 @@ static VOID Stage(ULONG N)
 
 /* ------------------------------------------------------------------ files */
 
-static BOOLEAN FileExists(PCWSTR Path)
+BOOLEAN FileExists(PCWSTR Path)
 {
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Oa;
@@ -244,12 +231,12 @@ static NTSTATUS ReadFirmware(PVOID *Out, PULONG Size)
 
 /* ------------------------------------------------------------------ MMIO helpers */
 
-static ULONG Rd(PUCHAR Base, ULONG Off)
+ULONG Rd(PUCHAR Base, ULONG Off)
 {
     return READ_REGISTER_ULONG((PULONG)(Base + Off));
 }
 
-static VOID Wr(PUCHAR Base, ULONG Off, ULONG V)
+VOID Wr(PUCHAR Base, ULONG Off, ULONG V)
 {
     WRITE_REGISTER_ULONG((PULONG)(Base + Off), V);
 }
@@ -275,7 +262,7 @@ static VOID Unmap(PUCHAR *P, ULONG Size)
     }
 }
 
-static VOID SleepMs(ULONG Ms)
+VOID SleepMs(ULONG Ms)
 {
     LARGE_INTEGER T;
     T.QuadPart = -(LONGLONG)Ms * 10000;
@@ -356,9 +343,11 @@ static VOID DumpState(PWCN_EXT E, ULONG Round)
         DumpWords(E, E->FwMem, 0x40, L"FwReadback");
         DumpWords(E, E->Sync, 0x80, L"SyncHead");
         DumpWords(E, E->Smem, 0x1000, L"SmemPage0");
-    } else {
+    } else if (Round == 1) {
         DumpWords(E, E->Sync, 0x80, L"SyncHead2");
         DumpWords(E, E->Smem, 0x1000, L"SmemPage0After");
+    } else {
+        DumpWords(E, E->Sync, 0x80, L"SyncHead3");
     }
 }
 
@@ -367,7 +356,7 @@ static VOID DumpState(PWCN_EXT E, ULONG Round)
 enum {
     ST_START = 1, ST_FW_READ, ST_MAP, ST_GPIO_SAFE, ST_PMIC_DCXO, ST_PMIC_VDDWCN, ST_GPIO_EN,
     ST_PMIC_WIFIPA, ST_REMAP, ST_PD_ON, ST_RST_DEASSERT, ST_SLEEP_DIS, ST_CPU_HOLD, ST_DS_CTL,
-    ST_BOOT_SEL, ST_FW_COPY, ST_CPU_REL, ST_POLL
+    ST_BOOT_SEL, ST_FW_COPY, ST_CPU_REL, ST_POLL, ST_LINK
 };
 
 static VOID UnmapAll(PWCN_EXT E)
@@ -380,10 +369,12 @@ static VOID UnmapAll(PWCN_EXT E)
     Unmap(&E->WcnAonApb, 0x1000);
     Unmap(&E->WcnAonAhb, 0x1000);
     Unmap(&E->WcnBtwfAhb, 0x1000);
-    Unmap(&E->FwMem, WCN_FW_MAX);
-    Unmap(&E->Smem, 0x1000);
+    E->FwMem = NULL;
+    E->Smem = NULL;
     E->Sync = NULL;
-    Unmap(&E->SyncBase, 0x3000);
+    Unmap(&E->Mem, WCN_MEM_SIZE);
+    Unmap(&E->MboxIn, 0x10000);
+    Unmap(&E->MboxOut, 0x10000);
 }
 
 static BOOLEAN MapAll(PWCN_EXT E)
@@ -396,13 +387,14 @@ static BOOLEAN MapAll(PWCN_EXT E)
     E->WcnAonApb  = Map(PA_WCN_AON_APB, 0x1000);
     E->WcnAonAhb  = Map(PA_WCN_AON_AHB, 0x1000);
     E->WcnBtwfAhb = Map(PA_WCN_BTWF_AHB, 0x1000);
-    E->FwMem      = Map(WCN_MEM_BASE, WCN_FW_MAX);
-    E->Smem       = Map(WCN_SMEM_BASE, 0x1000);
-    E->SyncBase   = Map(WCN_SYNC_BASE & ~0xFFFULL, 0x3000);
-    E->Sync       = E->SyncBase;
+    E->Mem        = Map(WCN_MEM_BASE, WCN_MEM_SIZE);
+    E->MboxIn     = Map(PA_MBOX_IN, 0x10000);
+    E->MboxOut    = Map(PA_MBOX_OUT, 0x10000);
     if (E->Adi && E->Gpio && E->Pmu && E->AonApb && E->PubApb && E->WcnAonApb && E->WcnAonAhb &&
-        E->WcnBtwfAhb && E->FwMem && E->Smem && E->SyncBase) {
-        E->Sync = E->SyncBase + (ULONG)(WCN_SYNC_BASE & 0xFFF);
+        E->WcnBtwfAhb && E->Mem && E->MboxIn && E->MboxOut) {
+        E->FwMem = E->Mem;
+        E->Smem  = E->Mem + (WCN_SMEM_BASE - WCN_MEM_BASE);
+        E->Sync  = E->Mem + (WCN_SYNC_BASE - WCN_MEM_BASE);
         return TRUE;
     }
     return FALSE;
@@ -514,6 +506,9 @@ static VOID BootThread(PVOID Ctx)
         SleepMs(3000);
         DumpState(E, 1);
         LogVal(L"Result", 0);
+        Stage(ST_LINK);
+        LogVal(L"LinkStatus", (ULONG)WcnLinkRun(E));
+        DumpState(E, 2);
     } else {
         Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, BTWF_SYS_RST_MASK);
         LogVal(L"Result", 0x300);
@@ -521,6 +516,10 @@ static VOID BootThread(PVOID Ctx)
     DelVal(L"InProgress");
 
 Out:
+    if (E->Link != NULL) {
+        ExFreePoolWithTag(E->Link, TAG);
+        E->Link = NULL;
+    }
     if (Fw != NULL) ExFreePoolWithTag(Fw, TAG);
     UnmapAll(E);
     LogVal(L"Done", 1);
