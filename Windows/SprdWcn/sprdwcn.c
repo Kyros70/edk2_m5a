@@ -467,7 +467,6 @@ static VOID DumpState(PWCN_EXT E, ULONG Round)
         LogVal(L"RegSleepCtrl", Rd(E->AonApb, SLEEP_CTRL_OFF));
         DumpWords(E, E->FwMem, 0x40, L"FwReadback");
         DumpWords(E, E->Sync, 0x80, L"SyncHead");
-        DumpWords(E, E->Smem, 0x1000, L"SmemPage0");
     } else if (Round == 1) {
         DumpWords(E, E->Sync, 0x80, L"SyncHead2");
         DumpWords(E, E->Smem, 0x1000, L"SmemPage0After");
@@ -525,11 +524,133 @@ static BOOLEAN MapAll(PWCN_EXT E)
     return FALSE;
 }
 
+#define V_ZERO     1UL   /* clear all 8 MB of WCN memory before loading */
+#define V_SLOW     2UL   /* long power-up delays */
+#define V_NOSLEEP  4UL   /* keep WCN sleep disabled while the CP boots */
+
+static VOID PowerOff(PWCN_EXT E)
+{
+    USHORT V;
+
+    Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, BTWF_SYS_RST_MASK);
+    Upd(E->WcnAonApb, BTWF_DS_OFF, BTWF_DS_MASK, BTWF_DS_MASK);
+    Upd(E->Pmu, WCN_SOFT_RST_OFF, 0x00100000, 0x00100000);
+    Wr(E->Pmu, PD_CFG_OFF + 0x1000, 0x02000000);
+    GpioOut(E, GPIO_WCN_RESET, FALSE);
+    GpioOut(E, GPIO_WCN_ENABLE, FALSE);
+    AdiWrite(E, SC2730_WR_PROT, SC2730_WR_UNLOCK);
+    V = AdiRead(E, LDO_VDDWCN_PD);
+    AdiWrite(E, LDO_VDDWCN_PD, (USHORT)(V | 1));
+    V = AdiRead(E, LDO_VDDWIFIPA_PD);
+    AdiWrite(E, LDO_VDDWIFIPA_PD, (USHORT)(V | 1));
+    SleepMs(200);
+}
+
+static VOID LogPower(PWCN_EXT E)
+{
+    WcnLog("PMIC dcxo pd=%04x vol=%04x wcn pd=%04x vol=%04x pa pd=%04x vol=%04x",
+           AdiRead(E, LDO_VDDSIM2_PD), AdiRead(E, LDO_VDDSIM2_VOL),
+           AdiRead(E, LDO_VDDWCN_PD), AdiRead(E, LDO_VDDWCN_VOL),
+           AdiRead(E, LDO_VDDWIFIPA_PD), AdiRead(E, LDO_VDDWIFIPA_VOL));
+    WcnLog("GPIO group7 data=%04x dir=%04x remap=%08x",
+           Rd(E->Gpio, 7 * GPIO_GROUP_OFF + GPIO_REG_DATA), Rd(E->Gpio, 7 * GPIO_GROUP_OFF + GPIO_REG_DIR),
+           Rd(E->PubApb, MEM_REMAP_OFF));
+}
+
+/* which part of the image did the CP (or anything else) change */
+static VOID LogChanged(PWCN_EXT E, PULONG Fw, ULONG FwLen)
+{
+    ULONG I, N = 0, First = 0, Last = 0;
+
+    for (I = 0; I < FwLen / 4; I++) {
+        if (Rd(E->FwMem, I * 4) != Fw[I]) {
+            if (N++ == 0) First = I * 4;
+            Last = I * 4;
+        }
+    }
+    WcnLog("FW changed words=%u first=0x%x last=0x%x", N, First, Last);
+}
+
+static ULONG Attempt(PWCN_EXT E, PVOID Fw, ULONG FwLen, ULONG Flags)
+{
+    ULONG Extra = (Flags & V_SLOW) ? 100 : 0;
+    ULONG I, Tries, Init = 0;
+
+    Stage(ST_GPIO_SAFE);
+    GpioOut(E, GPIO_WCN_RESET, FALSE);
+    GpioOut(E, GPIO_WCN_ENABLE, FALSE);
+
+    Stage(ST_PMIC_DCXO);
+    LdoOn(E, LDO_VDDSIM2_PD, LDO_VDDSIM2_VOL, 0xFF, 60);
+    SleepMs(1 + Extra);
+    Stage(ST_PMIC_VDDWCN);
+    LdoOn(E, LDO_VDDWCN_PD, LDO_VDDWCN_VOL, 0x3F, 20);
+    SleepMs(1 + Extra);
+
+    Stage(ST_GPIO_EN);
+    GpioOut(E, GPIO_WCN_ENABLE, TRUE);
+    SleepMs(2 + Extra);
+    GpioOut(E, GPIO_WCN_RESET, TRUE);
+    SleepMs(3 + Extra);
+    Stage(ST_PMIC_WIFIPA);
+    LdoOn(E, LDO_VDDWIFIPA_PD, LDO_VDDWIFIPA_VOL, 0xFF, 180);
+
+    Stage(ST_REMAP);
+    Wr(E->PubApb, MEM_REMAP_OFF, MEM_REMAP_VAL);
+    for (I = 0; I < WCN_SYNC_SIZE; I += 4) Wr(E->Sync, I, 0);
+
+    Stage(ST_PD_ON);
+    Wr(E->Pmu, PD_CFG_OFF + 0x2000, 0x03000000);
+    Wr(E->Pmu, FORCE_DS_OFF + 0x2000, 0x80);
+    SleepMs(3 + Extra);
+    Stage(ST_RST_DEASSERT);
+    Upd(E->Pmu, WCN_SOFT_RST_OFF, 0x00100000, 0);
+    Stage(ST_SLEEP_DIS);
+    Wr(E->AonApb, SLEEP_CTRL_OFF + 0x2000, 0x10000);
+    SleepMs(20 + Extra);
+
+    Stage(ST_CPU_HOLD);
+    Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, BTWF_SYS_RST_MASK);
+    Stage(ST_DS_CTL);
+    Upd(E->WcnAonApb, BTWF_DS_OFF, BTWF_DS_MASK, 0);
+    Upd(E->WcnAonApb, DS_CTRL_OFF, 0x40000000, 0x40000000);
+    SleepMs(20 + Extra);
+    Stage(ST_BOOT_SEL);
+    Upd(E->WcnBtwfAhb, BTWF_BOOT_SEL_OFF, 0x3ffffff, 0x3000000);
+    Wr(E->WcnAonAhb, BTWF_SYNC_ADDR_OFF, (ULONG)(WCN_SYNC_BASE - WCN_MEM_BASE));
+
+    if (Flags & V_ZERO) {
+        for (I = 0; I < WCN_MEM_SIZE; I += 4) Wr(E->Mem, I, 0);
+        Wr(E->WcnAonAhb, BTWF_SYNC_ADDR_OFF, (ULONG)(WCN_SYNC_BASE - WCN_MEM_BASE));
+    }
+
+    Stage(ST_FW_COPY);
+    for (I = 0; I < (FwLen + 3) / 4; I++) Wr(E->FwMem, I * 4, ((PULONG)Fw)[I]);
+
+    Stage(ST_CPU_REL);
+    Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, 0);
+    if (!(Flags & V_NOSLEEP)) Wr(E->AonApb, SLEEP_CTRL_OFF + 0x1000, 0x10000);
+
+    Stage(ST_POLL);
+    for (Tries = 0; Tries < 150; Tries++) {
+        Init = Rd(E->Sync, 0);
+        if (Init == WCN_BOOT_MAGIC || E->Stopping) break;
+        SleepMs(20);
+    }
+    LogVal(L"InitStatus", Init);
+    LogVal(L"Polls", Tries);
+    LogPower(E);
+    DumpState(E, 0);
+    DumpAssert(E);
+    LogChanged(E, (PULONG)Fw, FwLen);
+    return Init;
+}
+
 static VOID BootThread(PVOID Ctx)
 {
     PWCN_EXT E = (PWCN_EXT)Ctx;
     PVOID Fw = NULL;
-    ULONG FwLen = 0, I, Tries, Init = 0;
+    ULONG FwLen = 0, I, Init = 0;
     ULONG Prev;
     NTSTATUS S;
 
@@ -567,76 +688,26 @@ static VOID BootThread(PVOID Ctx)
         goto Out;
     }
 
-    Stage(ST_GPIO_SAFE);
-    GpioOut(E, GPIO_WCN_RESET, FALSE);
-    GpioOut(E, GPIO_WCN_ENABLE, FALSE);
-
-    Stage(ST_PMIC_DCXO);
-    LdoOn(E, LDO_VDDSIM2_PD, LDO_VDDSIM2_VOL, 0xFF, 60);
-    SleepMs(1);
-    Stage(ST_PMIC_VDDWCN);
-    LdoOn(E, LDO_VDDWCN_PD, LDO_VDDWCN_VOL, 0x3F, 20);
-    SleepMs(1);
-
-    Stage(ST_GPIO_EN);
-    GpioOut(E, GPIO_WCN_ENABLE, TRUE);
-    SleepMs(2);
-    GpioOut(E, GPIO_WCN_RESET, TRUE);
-    SleepMs(3);
-    Stage(ST_PMIC_WIFIPA);
-    LdoOn(E, LDO_VDDWIFIPA_PD, LDO_VDDWIFIPA_VOL, 0xFF, 180);
-
-    Stage(ST_REMAP);
-    Wr(E->PubApb, MEM_REMAP_OFF, MEM_REMAP_VAL);
-    for (I = 0; I < WCN_SYNC_SIZE; I += 4) Wr(E->Sync, I, 0);
-
-    Stage(ST_PD_ON);
-    Wr(E->Pmu, PD_CFG_OFF + 0x2000, 0x03000000);
-    Wr(E->Pmu, FORCE_DS_OFF + 0x2000, 0x80);
-    SleepMs(3);
-    Stage(ST_RST_DEASSERT);
-    Upd(E->Pmu, WCN_SOFT_RST_OFF, 0x00100000, 0);
-    Stage(ST_SLEEP_DIS);
-    Wr(E->AonApb, SLEEP_CTRL_OFF + 0x2000, 0x10000);
-    SleepMs(20);
-
-    Stage(ST_CPU_HOLD);
-    Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, BTWF_SYS_RST_MASK);
-    Stage(ST_DS_CTL);
-    Upd(E->WcnAonApb, BTWF_DS_OFF, BTWF_DS_MASK, 0);
-    Upd(E->WcnAonApb, DS_CTRL_OFF, 0x40000000, 0x40000000);
-    SleepMs(20);
-    Stage(ST_BOOT_SEL);
-    Upd(E->WcnBtwfAhb, BTWF_BOOT_SEL_OFF, 0x3ffffff, 0x3000000);
-    Wr(E->WcnAonAhb, BTWF_SYNC_ADDR_OFF, (ULONG)(WCN_SYNC_BASE - WCN_MEM_BASE));
-
-    Stage(ST_FW_COPY);
-    for (I = 0; I < (FwLen + 3) / 4; I++) Wr(E->FwMem, I * 4, ((PULONG)Fw)[I]);
-
-    Stage(ST_CPU_REL);
-    Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, 0);
-    Wr(E->AonApb, SLEEP_CTRL_OFF + 0x1000, 0x10000);
-
-    Stage(ST_POLL);
-    Tries = 0;
-    for (Tries = 0; Tries < 100; Tries++) {
-        Init = Rd(E->Sync, 0);
-        if (Init == WCN_BOOT_MAGIC || E->Stopping) break;
-        SleepMs(20);
+    {
+        static const ULONG Variants[] = { 0, V_ZERO, V_ZERO | V_NOSLEEP, V_ZERO | V_SLOW, V_ZERO | V_SLOW | V_NOSLEEP };
+        for (I = 0; I < RTL_NUMBER_OF(Variants) && !E->Stopping; I++) {
+            if (I != 0) PowerOff(E);
+            WcnLog("######## ATTEMPT %u flags=0x%x ########", I + 1, Variants[I]);
+            Init = Attempt(E, Fw, FwLen, Variants[I]);
+            if (Init == WCN_BOOT_MAGIC) break;
+        }
     }
-    LogVal(L"InitStatus", Init);
-    LogVal(L"Polls", Tries);
-    DumpState(E, 0);
-    DumpAssert(E);
     if (Init == WCN_BOOT_MAGIC) {
+        WcnLog("######## BOOT OK, attempt %u ########", I + 1);
         SleepMs(3000);
         DumpState(E, 1);
         LogVal(L"Result", 0);
         Stage(ST_LINK);
         LogVal(L"LinkStatus", (ULONG)WcnLinkRun(E));
         DumpState(E, 2);
+        DumpAssert(E);
     } else {
-        Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, BTWF_SYS_RST_MASK);
+        PowerOff(E);
         LogVal(L"Result", 0x300);
     }
     DelVal(L"InProgress");
