@@ -627,6 +627,11 @@ static ULONG Attempt(PWCN_EXT E, PVOID Fw, ULONG FwLen, ULONG Flags)
     Stage(ST_FW_COPY);
     for (I = 0; I < (FwLen + 3) / 4; I++) Wr(E->FwMem, I * 4, ((PULONG)Fw)[I]);
 
+    /* mbox-eb: the AP owns this gate, the CP faults on its first mailbox write without it */
+    WcnLog("APB_EB0 before=%08x", Rd(E->AonApb, 0x4));
+    Wr(E->AonApb, 0x1004, 1UL << 2);
+    WcnLog("APB_EB0 after=%08x", Rd(E->AonApb, 0x4));
+
     Stage(ST_CPU_REL);
     Upd(E->WcnAonAhb, BTWF_SYS_RST_OFF, BTWF_SYS_RST_MASK, 0);
     if (!(Flags & V_NOSLEEP)) Wr(E->AonApb, SLEEP_CTRL_OFF + 0x1000, 0x10000);
@@ -689,7 +694,7 @@ static VOID BootThread(PVOID Ctx)
     }
 
     {
-        static const ULONG Variants[] = { 0, V_ZERO, V_ZERO | V_NOSLEEP, V_ZERO | V_SLOW, V_ZERO | V_SLOW | V_NOSLEEP };
+        static const ULONG Variants[] = { V_ZERO };
         for (I = 0; I < RTL_NUMBER_OF(Variants) && !E->Stopping; I++) {
             if (I != 0) WcnPowerDown(E);
             WcnLog("######## ATTEMPT %u flags=0x%x ########", I + 1, Variants[I]);
