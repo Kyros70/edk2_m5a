@@ -433,6 +433,26 @@ static VOID DumpWords(PWCN_EXT E, PUCHAR Base, ULONG Len, PCWSTR Name)
     ExFreePoolWithTag(Copy, TAG);
 }
 
+/* the CP writes its assert report over the start of its own image (the vector table) */
+static VOID DumpAssert(PWCN_EXT E)
+{
+    ULONG Buf[256];
+    CHAR Text[sizeof(Buf) + 1];
+    PUCHAR B = (PUCHAR)Buf;
+    ULONG I, N = 0;
+    BOOLEAN Space = FALSE;
+
+    for (I = 0; I < RTL_NUMBER_OF(Buf); I++) Buf[I] = Rd(E->FwMem, I * 4);
+    if (B[0] != 'W' || B[1] != 'C' || B[2] != 'N') return;
+    for (I = 0; I < sizeof(Buf); I++) {
+        if (B[I] >= 0x20 && B[I] < 0x7f) { Text[N++] = (CHAR)B[I]; Space = FALSE; }
+        else if (!Space) { Text[N++] = ' '; Space = TRUE; }
+    }
+    Text[N] = 0;
+    for (I = 0; I < N; I += 400) WcnLog("ASSERT: %.400s", Text + I);
+    LogBin(L"FwAssert", Buf, sizeof(Buf));
+}
+
 static VOID DumpState(PWCN_EXT E, ULONG Round)
 {
     if (Round == 0) {
@@ -607,6 +627,7 @@ static VOID BootThread(PVOID Ctx)
     LogVal(L"InitStatus", Init);
     LogVal(L"Polls", Tries);
     DumpState(E, 0);
+    DumpAssert(E);
     if (Init == WCN_BOOT_MAGIC) {
         SleepMs(3000);
         DumpState(E, 1);
