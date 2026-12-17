@@ -74,6 +74,7 @@ typedef struct _WCN_EXT {
 } WCN_EXT, *PWCN_EXT;
 
 /* sprdwcn.c */
+VOID    WcnLog(PCSTR Fmt, ...);
 VOID    LogVal(PCWSTR Name, ULONG V);
 VOID    LogBin(PCWSTR Name, PVOID P, ULONG Len);
 VOID    SetVal(PCWSTR Name, ULONG Type, PVOID Data, ULONG Len);

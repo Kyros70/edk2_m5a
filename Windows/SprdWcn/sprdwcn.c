@@ -9,7 +9,7 @@
  *
  * The firmware is read from C:\Windows\System32\drivers\wcnmodem.bin (the winos partition).
  *
- * Everything is logged to HKLM\SOFTWARE\SprdWcn. Safety (all controllable from Termux on winos,
+ * Everything is logged to HKLM\SOFTWARE\SprdWcn and, as text, to C:\Windows\wifi.log. Safety (all controllable from Termux on winos,
  * no typing in Windows needed):
  *   System32\drivers\wcn.disable : driver does nothing at all while this file exists
  *   System32\drivers\wcn.retry   : one-shot, allows another attempt after a hung attempt
@@ -22,7 +22,104 @@
  * mappings. Only aligned 32-bit READ/WRITE_REGISTER_ULONG here.
  */
 #include <ntddk.h>
+#include <ntstrsafe.h>
+#include <stdarg.h>
 #include "sprdwcn.h"
+
+/* In ntifs.h, which this WDM driver does not include; exported by ntoskrnl. */
+NTSYSAPI
+NTSTATUS
+NTAPI
+ZwFlushBuffersFile(
+    _In_  HANDLE FileHandle,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock
+    );
+
+#define FILE_WRITE_TO_END_OF_FILE 0xffffffff
+#define WIFI_LOG_PATH      L"\\SystemRoot\\wifi.log"
+#define WIFI_LOG_MAXBYTES  (2 * 1024 * 1024)
+
+/* ---- text log: C:\Windows\wifi.log (from Termux on winos: Windows/wifi.log). Every line is opened,
+ * written through, flushed and closed, so the last line survives a hang or a power cut. */
+static KMUTEX g_LogMutex;
+static BOOLEAN g_LogMutexInit;
+
+static VOID FileAppend(PCSTR Buf, ULONG Len)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(WIFI_LOG_PATH);
+    OBJECT_ATTRIBUTES Oa;
+    IO_STATUS_BLOCK Io;
+    FILE_STANDARD_INFORMATION Fsi;
+    LARGE_INTEGER Off;
+    HANDLE H;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !g_LogMutexInit) return;
+    KeWaitForSingleObject(&g_LogMutex, Executive, KernelMode, FALSE, NULL);
+    InitializeObjectAttributes(&Oa, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(ZwCreateFile(&H, FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                &Oa, &Io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                FILE_OPEN_IF,
+                                FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
+                                NULL, 0))) {
+        if (NT_SUCCESS(ZwQueryInformationFile(H, &Io, &Fsi, sizeof(Fsi), FileStandardInformation)) &&
+            Fsi.EndOfFile.QuadPart > (LONGLONG)WIFI_LOG_MAXBYTES) {
+            FILE_END_OF_FILE_INFORMATION Eof;
+            Eof.EndOfFile.QuadPart = 0;
+            (VOID)ZwSetInformationFile(H, &Io, &Eof, sizeof(Eof), FileEndOfFileInformation);
+        }
+        Off.LowPart = FILE_WRITE_TO_END_OF_FILE;
+        Off.HighPart = -1;
+        (VOID)ZwWriteFile(H, NULL, NULL, NULL, &Io, (PVOID)Buf, Len, &Off, NULL);
+        (VOID)ZwFlushBuffersFile(H, &Io);
+        ZwClose(H);
+    }
+    KeReleaseMutex(&g_LogMutex, FALSE);
+}
+
+VOID WcnLog(PCSTR Fmt, ...)
+{
+    CHAR Body[512];
+    CHAR Line[600];
+    va_list Ap;
+    size_t Len = 0;
+    ULONG UpMs;
+
+    va_start(Ap, Fmt);
+    (VOID)RtlStringCbVPrintfA(Body, sizeof(Body), Fmt, Ap);
+    va_end(Ap);
+    UpMs = (ULONG)(KeQueryInterruptTime() / 10000ULL);
+    (VOID)RtlStringCbPrintfA(Line, sizeof(Line), "[%u.%03u] %s\r\n", UpMs / 1000U, UpMs % 1000U, Body);
+    if (NT_SUCCESS(RtlStringCbLengthA(Line, sizeof(Line), &Len))) FileAppend(Line, (ULONG)Len);
+}
+
+static VOID FileLogBin(PCWSTR Name, PVOID P, ULONG Len)
+{
+    static const CHAR Hex[] = "0123456789abcdef";
+    PCHAR Buf;
+    ULONG Cap = Len * 2 + Len / 32 * 2 + 128;
+    ULONG Pos = 0, I;
+    PUCHAR B = (PUCHAR)P;
+    size_t N = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Len > 0x4000) return;
+    Buf = (PCHAR)ExAllocatePoolWithTag(NonPagedPoolNx, Cap, TAG);
+    if (Buf == NULL) return;
+    (VOID)RtlStringCbPrintfA(Buf, 128, "%ws[%u] =", Name, Len);
+    (VOID)RtlStringCbLengthA(Buf, 128, &N);
+    Pos = (ULONG)N;
+    for (I = 0; I < Len; I++) {
+        if ((I % 32) == 0) {
+            Buf[Pos++] = '\r'; Buf[Pos++] = '\n'; Buf[Pos++] = ' '; Buf[Pos++] = ' ';
+        } else if ((I % 4) == 0) {
+            Buf[Pos++] = ' ';
+        }
+        Buf[Pos++] = Hex[B[I] >> 4];
+        Buf[Pos++] = Hex[B[I] & 15];
+    }
+    Buf[Pos++] = '\r'; Buf[Pos++] = '\n';
+    FileAppend(Buf, Pos);
+    ExFreePoolWithTag(Buf, TAG);
+}
 
 #define FW_PATH        L"\\SystemRoot\\System32\\drivers\\wcnmodem.bin"
 #define DISABLE_PATH   L"\\SystemRoot\\System32\\drivers\\wcn.disable"
@@ -106,11 +203,13 @@ VOID SetVal(PCWSTR Name, ULONG Type, PVOID Data, ULONG Len)
 VOID LogVal(PCWSTR Name, ULONG V)
 {
     SetVal(Name, REG_DWORD, &V, sizeof(V));
+    WcnLog("%ws = 0x%08x (%u)", Name, V, V);
 }
 
 VOID LogBin(PCWSTR Name, PVOID P, ULONG Len)
 {
     SetVal(Name, REG_BINARY, P, Len);
+    FileLogBin(Name, P, Len);
 }
 
 static VOID DelVal(PCWSTR Name)
@@ -137,11 +236,17 @@ BOOLEAN ReadDword(PCWSTR Name, PULONG Out)
 }
 
 /* the stage is flushed to disk so a hang can still be located after the next boot */
-static VOID Stage(ULONG N)
+VOID Stage(ULONG N)
 {
-    LogVal(L"InProgress", N);
-    LogVal(L"Stage", N);
+    static const PCSTR Names[] = {
+        "?", "start", "fw-read", "map", "gpio-safe", "pmic-dcxo1v8", "pmic-vddwcn", "gpio-enable",
+        "pmic-vddwifipa", "remap", "pd-on", "soft-reset-deassert", "sleep-disable", "cpu-hold",
+        "deep-sleep-ctl", "boot-sel", "fw-copy", "cpu-release", "poll-sync", "link"
+    };
+    SetVal(L"InProgress", REG_DWORD, &N, sizeof(N));
+    SetVal(L"Stage", REG_DWORD, &N, sizeof(N));
     if (g_Key != NULL) ZwFlushKey(g_Key);
+    WcnLog("STAGE %u %s", N, (N < sizeof(Names) / sizeof(Names[0])) ? Names[N] : "?");
 }
 
 /* ------------------------------------------------------------------ files */
@@ -632,6 +737,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING Reg)
 {
     ULONG I;
     UNREFERENCED_PARAMETER(Reg);
+    KeInitializeMutex(&g_LogMutex, 0);
+    g_LogMutexInit = TRUE;
+    WcnLog("=== sprdwcn driver loaded ===");
     OpenLog();
     LogVal(L"DriverLoaded", 1);
     for (I = 0; I <= IRP_MJ_MAXIMUM_FUNCTION; I++) DrvObj->MajorFunction[I] = WcnPass;
