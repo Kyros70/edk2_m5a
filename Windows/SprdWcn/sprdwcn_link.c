@@ -107,7 +107,7 @@ static ULONG FifoLen(PWCN_EXT E, ULONG Sts)
 {
     ULONG Wr_ = (Sts >> 16) & 0xFF;
     ULONG Rd_ = (Sts >> 24) & 0xFF;
-    if (Wr_ == Rd_) return (Sts & BIT2) ? E->Link->OutDepth : 0;
+    if (Wr_ == Rd_) return (Sts & (1UL << 2)) ? E->Link->OutDepth : 0;   /* outbox FIFO full */
     if (Wr_ > Rd_) return Wr_ - Rd_;
     return E->Link->OutDepth - Rd_ + Wr_;
 }
