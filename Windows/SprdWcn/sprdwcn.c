@@ -528,7 +528,7 @@ static BOOLEAN MapAll(PWCN_EXT E)
 #define V_SLOW     2UL   /* long power-up delays */
 #define V_NOSLEEP  4UL   /* keep WCN sleep disabled while the CP boots */
 
-static VOID PowerOff(PWCN_EXT E)
+static VOID WcnPowerDown(PWCN_EXT E)
 {
     USHORT V;
 
@@ -691,7 +691,7 @@ static VOID BootThread(PVOID Ctx)
     {
         static const ULONG Variants[] = { 0, V_ZERO, V_ZERO | V_NOSLEEP, V_ZERO | V_SLOW, V_ZERO | V_SLOW | V_NOSLEEP };
         for (I = 0; I < RTL_NUMBER_OF(Variants) && !E->Stopping; I++) {
-            if (I != 0) PowerOff(E);
+            if (I != 0) WcnPowerDown(E);
             WcnLog("######## ATTEMPT %u flags=0x%x ########", I + 1, Variants[I]);
             Init = Attempt(E, Fw, FwLen, Variants[I]);
             if (Init == WCN_BOOT_MAGIC) break;
@@ -707,7 +707,7 @@ static VOID BootThread(PVOID Ctx)
         DumpState(E, 2);
         DumpAssert(E);
     } else {
-        PowerOff(E);
+        WcnPowerDown(E);
         LogVal(L"Result", 0x300);
     }
     DelVal(L"InProgress");
