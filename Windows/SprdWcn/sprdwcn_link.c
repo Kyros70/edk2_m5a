@@ -281,6 +281,9 @@ static VOID OnSmsg(PWCN_EXT E, ULONG Lo, ULONG Hi)
         L->SmsgLog[L->SmsgCount][0] = Lo;
         L->SmsgLog[L->SmsgCount][1] = Hi;
     }
+    if (L->SmsgCount < 40) {
+        WcnLog("SMSG ch=%u type=%u cmd=0x%04x val=0x%08x%s", Ch, Type, Cmd, Hi, B ? "" : " (unknown channel)");
+    }
     L->SmsgCount++;
     if (B == NULL) return;
 
@@ -393,6 +396,7 @@ static VOID OnCmdChannelBlock(PWCN_EXT E, PUCHAR Buf, ULONG Len)
         return;
     }
     if (Type != HDR_EVENT) return;
+    if (Cmd != EVT_MGMT_FRAME) WcnLog("EVT 0x%02x len=%u", Cmd, HLen);
 
     switch (Cmd) {
     case EVT_SCAN_DONE:
@@ -444,6 +448,7 @@ static NTSTATUS Cmd(PWCN_EXT E, UCHAR CmdId, UCHAR Ctx, PVOID Payload, ULONG PLe
     T[4] = (UCHAR)Ts; T[5] = (UCHAR)(Ts >> 8); T[6] = (UCHAR)(Ts >> 16); T[7] = (UCHAR)(Ts >> 24);
     if (PLen != 0) RtlCopyMemory(T + CMD_HDR_LEN, Payload, PLen);
 
+    WcnLog("CMD 0x%02x ctx=%u len=%u", CmdId, Ctx, Total);
     L->InCmd = TRUE;
     L->CmdId = CmdId;
     L->CmdTimestamp = Ts;
@@ -454,7 +459,7 @@ static NTSTATUS Cmd(PWCN_EXT E, UCHAR CmdId, UCHAR Ctx, PVOID Payload, ULONG PLe
         Poll(E);
         SleepMs(1);
     }
-    if (Wait >= 3000) { L->InCmd = FALSE; return STATUS_DEVICE_NOT_READY; }
+    if (Wait >= 3000) { L->InCmd = FALSE; WcnLog("CMD 0x%02x: could not send (channel not ready)", CmdId); return STATUS_DEVICE_NOT_READY; }
 
     for (Wait = 0; Wait < 3000; Wait++) {
         Poll(E);
@@ -462,8 +467,9 @@ static NTSTATUS Cmd(PWCN_EXT E, UCHAR CmdId, UCHAR Ctx, PVOID Payload, ULONG PLe
         SleepMs(1);
     }
     L->InCmd = FALSE;
-    if (!L->RspReady) return STATUS_IO_TIMEOUT;
+    if (!L->RspReady) { WcnLog("CMD 0x%02x: response timeout", CmdId); return STATUS_IO_TIMEOUT; }
     if (RspLen != NULL) *RspLen = L->RspLen;
+    WcnLog("CMD 0x%02x: response status=%d len=%u", CmdId, (int)(CHAR)L->Rsp[8], L->RspLen);
     if ((CHAR)L->Rsp[8] != 0) return STATUS_UNSUCCESSFUL;
     return STATUS_SUCCESS;
 }
@@ -497,6 +503,15 @@ static VOID LogBssList(PWCN_EXT E)
     LogVal(L"ScanCount", L->NBss);
     for (I = 0; I < L->NBss; I++) {
         PBSS B = &L->Bss[I];
+        CHAR Txt[33];
+        ULONG K;
+        for (K = 0; K < B->SsidLen && K < 32; K++) Txt[K] = (B->Ssid[K] >= 32 && B->Ssid[K] < 127) ? (CHAR)B->Ssid[K] : '?';
+        Txt[K] = 0;
+        WcnLog("BSS %02x:%02x:%02x:%02x:%02x:%02x ch=%u sig=%d dBm sec=%s%s%s ssid=\"%s\"",
+               B->Bssid[0], B->Bssid[1], B->Bssid[2], B->Bssid[3], B->Bssid[4], B->Bssid[5],
+               B->Channel, (int)B->Signal,
+               (B->Flags & 1) ? "WPA2 " : "", (B->Flags & 2) ? "WPA " : "",
+               (B->Flags & 7) == 0 ? "open" : ((B->Flags & 3) ? "" : "WEP?"), Txt);
         RtlZeroMemory(Rec, sizeof(Rec));
         RtlCopyMemory(Rec, B->Bssid, 6);
         Rec[6] = B->Channel;
@@ -613,6 +628,7 @@ NTSTATUS WcnLinkRun(PWCN_EXT E)
         if (E->Stopping) break;
         SleepMs(100);
     }
+    WcnLog("LINK channel wait done after %u x 100 ms, smsg seen: %u", T, L->SmsgCount);
     LogVal(L"Ch7Open", L->Ch[0].RemoteOpen); LogVal(L"Ch7Init", L->Ch[0].Inited);
     LogVal(L"Ch8Open", L->Ch[1].RemoteOpen); LogVal(L"Ch8Init", L->Ch[1].Inited);
     LogVal(L"Ch9Open", L->Ch[2].RemoteOpen); LogVal(L"Ch9Init", L->Ch[2].Inited);
@@ -627,6 +643,11 @@ NTSTATUS WcnLinkRun(PWCN_EXT E)
     LogVal(L"CmdGetInfo", (ULONG)S);
     if (NT_SUCCESS(S) && Rsp >= CMD_HDR_LEN + 24) {
         LogBin(L"FwInfo", L->Rsp + CMD_HDR_LEN, Rsp - CMD_HDR_LEN);
+        {
+            PULONG Inf = (PULONG)(L->Rsp + CMD_HDR_LEN);
+            WcnLog("FWINFO chip_model=0x%08x chip_version=0x%08x fw_version=0x%08x fw_std=0x%08x fw_capa=0x%08x",
+                   Inf[0], Inf[1], Inf[2], Inf[3], Inf[4]);
+        }
     } else if (!NT_SUCCESS(S)) {
         return S;
     }
