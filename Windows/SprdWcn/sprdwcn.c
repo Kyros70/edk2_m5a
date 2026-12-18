@@ -96,7 +96,7 @@ static VOID FileLogBin(PCWSTR Name, PVOID P, ULONG Len)
 {
     static const CHAR Hex[] = "0123456789abcdef";
     PCHAR Buf;
-    ULONG Cap = Len * 2 + Len / 32 * 2 + 128;
+    ULONG Cap = Len * 3 + 256;   /* worst case is about 2.4 chars per byte: hex, a space per word, 4 chars per line */
     ULONG Pos = 0, I;
     PUCHAR B = (PUCHAR)P;
     size_t N = 0;
@@ -107,7 +107,7 @@ static VOID FileLogBin(PCWSTR Name, PVOID P, ULONG Len)
     (VOID)RtlStringCbPrintfA(Buf, 128, "%ws[%u] =", Name, Len);
     (VOID)RtlStringCbLengthA(Buf, 128, &N);
     Pos = (ULONG)N;
-    for (I = 0; I < Len; I++) {
+    for (I = 0; I < Len && Pos + 8 < Cap; I++) {
         if ((I % 32) == 0) {
             Buf[Pos++] = '\r'; Buf[Pos++] = '\n'; Buf[Pos++] = ' '; Buf[Pos++] = ' ';
         } else if ((I % 4) == 0) {
