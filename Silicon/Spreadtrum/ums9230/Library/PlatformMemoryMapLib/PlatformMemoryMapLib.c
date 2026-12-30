@@ -35,7 +35,9 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"DXE Heap",          0x80e10000, 0x06190000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 
     /* Low DDR with base DT / dtbo carve-outs */
-    {"WCN Reserved",      0x87000000, 0x00800000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+    {"WCN BTWF+SMEM (FW)",      0x87000000,   0x00500000,   NoHob,     MEM_RES, 0,                 Conv,   UNCACHEABLE},
+    {"WCN Wi-Fi DMA Pool",      0x87500000,   0x00100000,   AddMem,    SYS_MEM, SYS_MEM_CAP,       Conv,   WRITE_BACK_XN},
+    {"WCN GNSS+Sync (FW)",      0x87600000,   0x00200000,   NoHob,     MEM_RES, 0,                 Conv,   UNCACHEABLE},
     {"Free RAM Low B0",   0x87800000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
     {"SP DDR",            0x88000000, 0x00300000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
     {"Free RAM Low B1",   0x88300000, 0x00d00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
