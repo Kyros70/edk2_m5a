@@ -78,7 +78,7 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"Top Reserved",      0xfffc0000, 0x00040000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
 
     /* 8 GiB config only: 0x100000000 - 0x280000000 */
-    {"Free RAM Above 4G", 0x100000000ULL, 0x180000000ULL, Mem8G, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+    {"Free RAM Above 4G", 0x100000000ULL, 0x17FFFE000ULL, Mem8G, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 
     /* Terminator */
     {"Terminator", 0, 0, 0, 0, 0, 0, 0}
